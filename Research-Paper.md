@@ -1,7 +1,6 @@
 ## Stylometric Profiling and Constraint-Guided Author-Conditioned Style Transfer with Large Language Models (LLMs)
 
-**Repository:** `stylometric-transfer`  
-**Keywords:** stylometry, computational stylistics, authorship attribution, controllable text generation, text style transfer, interpretability
+**Repository:** `stylometric-transfer` **Keywords:** stylometry, computational stylistics, authorship attribution, controllable text generation, text style transfer, interpretability
 
 (c) 2026 Nicolas Pepin
 
@@ -9,7 +8,7 @@
 
 ## Abstract
 
-Stylometric-Transfer provides a method for stylometric profiling - extracting an author's corpus into an explicit, interpretable JSON artefact (the style fingerprint) - and for meaning-preserving style transfer, rewriting new text to conform to the fingerprint using a large language model (LLM). The approach combines classic stylometric measurement (punctuation rates, sentence-length distributions) with LLM-mediated synthesis, producing human-editable constraints: ranges, histograms, lexicon rules, and rhetorical templates. The fingerprint is formalised as a constraint set, and a constraint-satisfaction decoding view is provided for LLM rewriting, with compliance scoring based on distributional divergences. The framework unifies stylometric transfer and humanization by quantifying a conflict-resolution layer that filters humanization guidelines against fingerprint constraints, and by supporting bounded stochastic variance under explicit controls. This design offers an auditable alternative to latent style embeddings, remaining consistent with established stylometry and text style transfer research.
+Stylometric-Transfer offers a method for stylometric profiling - extracting an author’s corpus into an explicit, interpretable JSON artefact (the style fingerprint) - and for meaning-preserving style transfer, rewriting new text to conform to the fingerprint using a large language model (LLM). The approach combines classic stylometric measurement (punctuation rates, sentence-length distributions) with LLM-mediated synthesis, producing human-editable constraints: ranges, histograms, lexicon rules, and rhetorical templates. The fingerprint is formalised as a constraint set, and a constraint-satisfaction decoding view is provided for LLM rewriting, with compliance scoring based on distributional divergences. The framework unifies stylometric transfer and humanization by quantifying a conflict-resolution layer that filters humanization guidelines against fingerprint constraints, and by supporting bounded stochastic variance under explicit controls. This design provides an auditable alternative to latent style embeddings, remaining consistent with established stylometry and text style transfer research.
 
 **Reader’s guide:** Sections 1–3 outline the system’s purpose and rationale. Section 4 explains the measurements with simple examples. Sections 5–6 describe how those measurements become constraints for rewriting. Section 2.5 provides the detailed humanization mathematics and chunk-sizing logic. Section 7 connects the ideas to the code. The appendices provide further mathematical and algorithmic detail for expert readers.
 
@@ -47,7 +46,7 @@ This distinction matters because naïve "style models" often learn topic proxies
 
 Stylometric features span multiple levels. The system focuses on what is both measurable with low complexity and stable enough to be useful.
 
-1) **Orthography and typography (surface layer):** spelling variants (e.g., Canadian vs US), contractions, dash/ellipsis conventions, heading case, and typographic habits. These are often consistent and editorially relevant.
+1) **Orthography and typography (surface layer):** spelling variants (for example, Canadian vs US), contractions, dash/ellipsis conventions, heading case, and typographic habits. These are often consistent and editorially relevant.
 
 In the implementation, orthography is **localised at rewrite time**: the fingerprint lexicon is normalised to a US baseline for cross-profile consistency, and a locale-specific ruleset (from `config.local_spelling_rules.json`) is applied after the LLM rewrite. Hard avoids (`config.avoid.txt`) are treated literally (no spelling normalisation), so any desired spelling variants must be listed explicitly.
 
@@ -169,7 +168,7 @@ This section provides a brief overview for non-specialists and references for sp
 
 ### 2.1 Stylometry and Distance-Based Measures
 
-Stylometric authorship attribution typically relies on robust, interpretable features such as word frequency profiles and distance measures. Burrows's Delta and its variants remain widely used; recent work explains the decomposition of feature selection, scaling (for example, z-transformation), and distance metrics, clarifying the effectiveness of Delta-style measures ([academic.oup.com](https://academic.oup.com/dsh/article/32/suppl_2/ii4/3865676?utm_source=chatgpt.com)).
+Stylometric authorship attribution typically relies on robust, interpretable features such as word frequency profiles and distance measures. Burrows’s Delta and its variants remain widely used; recent work explains the decomposition of feature selection, scaling (for example, z-transformation), and distance metrics, clarifying the effectiveness of Delta-style measures ([academic.oup.com](https://academic.oup.com/dsh/article/32/suppl_2/ii4/3865676?utm_source=chatgpt.com)).
 
 For those new to the field, these methods are intentionally simple, relying on counts and distributions rather than opaque neural features. This makes them suitable for interpretable fingerprints.
 
@@ -229,13 +228,13 @@ Let $m_1 = N$ and $m_2=\sum_i f_i^2$. Yule’s $K$ and Simpson’s $D$ are defin
 
 $$K = 10^4 \cdot \frac{m_2-m_1}{m_1^2}, \qquad D=\frac{\sum_i f_i(f_i-1)}{N(N-1)}.$$
 
-Both metrics are inverted for scoring purposes, meaning lower repetition yields a higher score.
+Both metrics are inverted for scoring; lower repetition yields a higher score.
 
 Self-echo repetition is measured using repeated n-grams. For bigrams and trigrams:
 
 $$r_n=\frac{\sum_{g: c_g\ge 3} c_g}{|G_n|}, \qquad r=\frac{r_2+r_3}{2}.$$
 
-The TTR/Herdan/Guiraud/Maas group captures the breadth of distinct words used, whereas the Yule/Simpson/repeat-rate group assesses the concentration of vocabulary and phrasing. In practice, synonym substitution can increase diversity; these signals are most informative when considered alongside checks for meaning preservation and the author’s baseline.
+The TTR/Herdan/Guiraud/Maas group captures the breadth of distinct words, whereas the Yule/Simpson/repeat-rate group assesses the concentration of vocabulary and phrasing. In practice, synonym substitution can increase diversity; these signals are most informative when considered alongside checks for meaning preservation and the author’s baseline.
 
 **Burstiness and rhythm**
 
@@ -318,7 +317,7 @@ $$S=100\cdot \frac{\sum_i w_i s_i}{\sum_i w_i}.$$
 
 This produces a compact, interpretable 0–100 score while retaining the underlying per-metric diagnostics for auditability.
 
-The aggregate score is best regarded as a dashboard indicator rather than a scientific measurement. It is useful for regression testing (to determine whether a change has systematically degraded outputs) and for quickly identifying suspicious runs (such as an output that is unusually repetitive or unusually flat). It is not intended for comparing unrelated authors, nor should it be used to optimise outputs at the expense of meaning preservation.
+The aggregate score functions as a dashboard indicator rather than a scientific measurement. It is useful for regression testing (to determine whether a change has systematically degraded outputs) and for quickly identifying suspicious runs (such as an output that is unusually repetitive or unusually flat). It is not intended for comparing unrelated authors, nor should it be used to optimise outputs at the expense of meaning preservation.
 
 **How to read the metrics report (practical checklist)**
 
@@ -381,7 +380,7 @@ Smaller chunks tend to improve reliability (especially on unstable endpoints) bu
 
 **Perturbation guardrail.** When perturbations are enabled (controller overlay or stochastic variance), the system enforces a minimum chunk count $K_{\min}$ so variability has room to manifest; the largest chunks are split until $K_{\min}$ is reached or further splitting would be unproductive.
 
-**Rolling summary for semantic continuity (optional).** When enabled, each chunk requests a brief summary of approximately $S$ words (for example, $S=25$). The summary is not included in the final output; it is carried forward as a compact semantic thread for the next chunk. The subsequent chunk receives both the prior summary and the new text, then produces a refreshed summary of the combined material. This creates a lightweight semantic memory across chunks without consuming much token budget. In practice, this helps prevent drift in long documents where the LLM would otherwise only see local context. The token budget therefore includes the fixed summary length as part of prompt overhead:
+**Rolling summary for semantic continuity (optional).** When enabled, each chunk requests a brief summary of approximately $S$ words (for example, $S=25$). The summary is not included in the final output; it is carried forward as a compact semantic thread for the next chunk. The subsequent chunk receives both the prior summary and the new text, then produces a refreshed summary of the combined material. This creates a lightweight semantic memory across chunks without consuming much token budget. The token budget therefore includes the fixed summary length as part of prompt overhead:
 
 $$T_{\text{base}} = T_{\text{system}} + T_{\text{fingerprint}} + T_{\text{summary}}, \qquad T_{\text{summary}} \approx \\alpha S,$$
 
@@ -500,11 +499,13 @@ The system measures rhetorical tendencies - specifically, the frequency with whi
 
 ### 4.5 Paragraph Cadence and Discourse Marker Position
 
-Let $s_1$ and $s_n$ denote the opening and closing sentences of a paragraph. The system tracks the distributions of opening and closing sentence lengths (means and standard deviations) to capture cadence. It also records the position of discourse markers (such as "however" or "therefore") as start-of-sentence versus mid-sentence rates:
+Let $s_1$ and $s_n$ denote the opening and closing sentences of a paragraph.
+
+The system measures the distributions of opening and closing sentence lengths (means and standard deviations) to capture cadence. It also records the position of discourse markers (such as "however" or "therefore") as start-of-sentence versus mid-sentence rates:
 
 $$r_{\text{start}} = 1000 \cdot \frac{\#\{\text{markers at sentence start}\}}{\max(1, W)}, \quad r_{\text{mid}} = 1000 \cdot \frac{\#\{\text{markers mid‑sentence}\}}{\max(1, W)}.$$
 
-These features help preserve the typical placement of transitions in an author's style. Many writers exhibit strong positional habits - for example, "However," at the start versus "..., however, ..." mid-sentence. Maintaining these positions often matters more than replicating the precise marker choice.
+These features are intended to preserve the typical placement of transitions in an author's style. Many writers display strong positional habits - for example, "However," at the start of a sentence versus "..., however, ..." mid-sentence. In practice, maintaining these positions often matters more than replicating the precise marker choice.
 
 ### 4.6 Repetition Signals (Self‑Echo)
 
@@ -512,15 +513,15 @@ AI-generated text frequently repeats phrases locally. The system quantifies this
 
 $$\rho_n = \frac{\sum_{g \in \mathcal{G}_n} \mathbf{1}[c(g) \ge c_{\min}] \cdot c(g)}{\max(1, |\mathcal{G}_n|)},$$
 
-where $\mathcal{G}_n$ is the multiset of n-grams and $c_{\min}$ is a small repeat threshold (default 3). The numerator counts repeated n-gram occurrences beyond the threshold, and the denominator normalizes by the total number of n-grams. These rates establish ceilings for acceptable self-echo. In other words, excessive repetition of bigrams or trigrams renders output perceptibly templated.
+where $\mathcal{G}_n$ is the multiset of n-grams and $c_{\min}$ is a small repeat threshold (default 3). The numerator counts repeated n-gram occurrences beyond the threshold, and the denominator normalises by the total number of n-grams. These rates establish ceilings for acceptable self-echo. In other words, excessive repetition of bigrams or trigrams makes output perceptibly templated.
 
 ### 4.7 Delta-Style Diagnostics (Optional)
 
-Stylometric-Transfer is not an authorship attribution system; however, Delta-style distances serve as diagnostic measures of stylistic proximity. After standardization and Manhattan-style aggregation:
+Stylometric-Transfer is not an authorship attribution system. However, Delta-style distances serve as diagnostic measures of stylistic proximity. After standardisation and Manhattan-style aggregation:
 
 $$\Delta(d,d') = \frac{1}{K}\sum_{k=1}^K \left|z_k(d) - z_k(d')\right|,$$
 
-where $z_k$ is the z-transformed version of feature $k$ (subtracting the corpus mean and dividing by the corpus standard deviation). The absolute difference is averaged across features, producing a distance-like score: smaller values indicate greater similarity under these normalized features. Explanations of Delta variants motivate this approach ([academic.oup.com](https://academic.oup.com/dsh/article/32/suppl_2/ii4/3865676?utm_source=chatgpt.com)).
+where $z_k$ is the z-transformed version of feature $k$ (subtracting the corpus mean and dividing by the corpus standard deviation). The absolute difference is averaged across features, producing a distance-like score: smaller values indicate greater similarity under these normalised features. Explanations of Delta variants motivate this approach ([academic.oup.com](https://academic.oup.com/dsh/article/32/suppl_2/ii4/3865676?utm_source=chatgpt.com)).
 
 ---
 
@@ -545,7 +546,7 @@ The JSON format introduces practical control fields, such as `priority_order` an
 
 In plain language, the fingerprint functions as a weighted checklist. Certain items are strict (for example, "never use em-dashes"), while others are soft (such as "prefer shorter sentences"). The system monitors adherence to each requirement.
 
-Constraint normalization and controller overlays keep constraints compact and interpretable. The system deterministically de-duplicates `rewrite_policy` clauses and filters `priority_order` to short, token-like entries. A corpus-derived variability baseline can drive per-chunk target overlays during rewriting: a deterministic controller samples quantiles of within-author variability (for example, sentence length or punctuation density) and nudges chunk-level targets so the output reflects natural intra-author dispersion without altering the core fingerprint. When perturbations are enabled (controller overlays or stochastic variance), the pipeline enforces a minimum chunk count so variability can be expressed. These overlays are applied locally and logged for auditability.
+Constraint normalisation and controller overlays keep constraints compact and interpretable. The system deterministically de-duplicates `rewrite_policy` clauses and filters `priority_order` to short, token-like entries. A corpus-derived variability baseline can drive per-chunk target overlays during rewriting: a deterministic controller samples quantiles of within-author variability (for example, sentence length or punctuation density) and nudges chunk-level targets so the output reflects natural intra-author dispersion without altering the core fingerprint. When perturbations are enabled (controller overlays or stochastic variance), the pipeline enforces a minimum chunk count so variability can be expressed. These overlays are applied locally and logged for auditability.
 
 ---
 
@@ -561,7 +562,7 @@ Let $p_\theta(y\mid x)$ denote the model’s conditional probability of output $
 
 $$\max_{y \in \mathcal{Y}} \; \log p_\theta(y \mid x) - \lambda\, \mathcal{L}_{style}(y;\mathcal{F}) - \mu\,\mathcal{L}_{sem}(y;x),$$
 
-where $\mathcal{L}_{style}$ penalizes deviation from the style fingerprint and $\mathcal{L}_{sem}$ penalizes semantic drift (estimated conservatively via invariants or, optionally, semantic similarity models).
+where $\mathcal{L}_{style}$ penalises deviation from the style fingerprint and $\mathcal{L}_{sem}$ penalises semantic drift (estimated conservatively via invariants or, optionally, semantic similarity models).
 
 Here, $\log p_\theta(y\mid x)$ reflects the model’s fluency preference, while $\mathcal{L}_{style}$ and $\mathcal{L}_{sem}$ are penalties that pull the output towards the desired style and meaning. The hyperparameters $\lambda$ and $\mu$ control the trade-off between what the model would naturally say and what is required.
 
@@ -641,7 +642,7 @@ $$S(y;\mathcal{F}) = \sigma\Big(\sum_{j=1}^J w_j\, s_j(y)\Big), \quad \sum_j w_j
 
 where $\sigma$ is a squashing function (such as the identity clipped to $[0,1]$ or a logistic function), and $s_j(y)\in[0,1]$ is a per-constraint score.
 
-The normalization $\sum_j w_j=1$ makes the weighted sum interpretable: it becomes an average of per-constraint scores. The squashing function $\sigma$ is optional; it can be used to make the score more sensitive to low compliance (logistic) or simply to clip numerical noise (identity plus clipping).
+The normalisation $\sum_j w_j=1$ makes the weighted sum interpretable: it becomes an average of per-constraint scores. The squashing function $\sigma$ is optional; it can be used to make the score more sensitive to low compliance (logistic) or simply to clip numerical noise (identity plus clipping).
 
 **Worked example (weighted compliance):** Suppose three constraint scores $s=[0.9, 0.7, 0.8]$ are tracked with weights $w=[0.5, 0.2, 0.3]$. The weighted sum is:
 
@@ -676,21 +677,21 @@ This section links the theoretical framework to the codebase. Readers seeking a 
 The repository provides:
 
 1. **Local measurement stage**
-- Sentence-length histogram
-- Paragraph-length histogram
-- Punctuation rates per 1,000 words
-- Contraction, dash, and ellipsis signals
-- Frequent n-grams (diagnostic lexicon hints)
+   - Sentence-length histogram
+   - Paragraph-length histogram
+   - Punctuation rates per 1,000 words
+   - Contraction, dash, and ellipsis signals
+   - Frequent n-grams (diagnostic lexicon hints)
 
 2. **LLM synthesis stage**
-- Schema-guided, JSON-only prompting
-- Embedding of measurements verbatim
-- Automated JSON repair if parsing fails
-- Deterministic de-duplication of verbose `rewrite_policy` clauses and token filtering for `priority_order`
+   - Schema-guided, JSON-only prompting
+   - Embedding of measurements verbatim
+   - Automated JSON repair if parsing fails
+   - Deterministic de-duplication of verbose `rewrite_policy` clauses and token filtering for `priority_order`
 
 3. **Rewrite stage**
-- Fingerprint, input measurements, and markdown text
-- JSON output: rewritten markdown, deviations, and self-check
+   - Fingerprint, input measurements, and markdown text
+   - JSON output: rewritten markdown, deviations, and self-check
 
 These design choices reflect stylometric traditions that favour interpretable features, as well as concerns about evaluation and ethical risk in text style transfer ([academic.oup.com](https://academic.oup.com/dsh/article/32/suppl_2/ii4/3865676?utm_source=chatgpt.com)).
 
@@ -726,7 +727,7 @@ This project is intentionally pragmatic: it aims for auditable control rather th
 
 **Sparse features and small corpora.** Rare rhetorical moves, rare punctuation events (such as semicolons), and "rare words" require sufficient data to stabilise. For small corpora, estimates are noisy and can lead to brittle targets. The project mitigates this by favouring ranges and histograms over point targets, but sparse phenomena remain difficult.
 
-**Language and tokenization assumptions.** The measurement layer is intentionally lightweight; it uses heuristic sentence and paragraph splitting and simple token counting. This is robust for plain English prose but less reliable for mixed scripts, heavy mathematics, tables, code-dense documents, or languages with different punctuation conventions. Where segmentation fails, all downstream metrics (and therefore targets) inherit the error.
+**Language and tokenisation assumptions.** The measurement layer is intentionally lightweight; it uses heuristic sentence and paragraph splitting and simple token counting. This is robust for plain English prose but less reliable for mixed scripts, heavy mathematics, tables, code-dense documents, or languages with different punctuation conventions. Where segmentation fails, all downstream metrics (and therefore targets) inherit the error.
 
 **Interpretability versus completeness.** "Explicit and simple" measurements omit many subtle signals: syntax trees, discourse relations, register shifts, pragmatic implicatures, and long-range narrative structure. These omissions are deliberate for auditability, but they limit what can be captured quantitatively.
 
@@ -774,7 +775,7 @@ Stylometric-Transfer connects classic stylometry and LLM-based rewriting by pair
 
 ---
 
-## Appendix A. Methods (Pseudocode)
+## Appendix a. Methods (Pseudocode)
 
 This appendix presents pseudocode for the fingerprinter (extractor) and rewriter stages.
 
@@ -782,8 +783,7 @@ This document is intended for readers unfamiliar with stylometry, providing a pr
 
 ### A.1 Fingerprint Extraction (Corpus → Style Fingerprint JSON)
 
-**Inputs:** Corpus archive $A$, language model $\mathcal{R}_\theta$, schema template $S$  
-**Output:** Style fingerprint $\mathcal{F}$ (JSON)
+**Inputs:** Corpus archive $A$, language model $\mathcal{R}_\theta$, schema template $S$ **Output:** Style fingerprint $\mathcal{F}$ (JSON)
 
 ```text
 procedure FINGERPRINT_STYLE(archive A, output_path out, llm_config C):
@@ -794,7 +794,7 @@ procedure FINGERPRINT_STYLE(archive A, output_path out, llm_config C):
         t ← read_and_normalize(f)
         t ← normalize_ocr(t)  # ligatures, hyphenated line breaks
         t ← strip_base64_images(t)
-        t ← filter_non_voice(t)  # blockquotes, references, footnotes, inline citations, boilerplate; drop multi‑word quotes if non‑fiction
+        t ← filter_non_voice(t)  # blockquotes, references, footnotes, inline citations, boilerplate; drop multi-word quotes if non-fiction
         if length(t) ≥ MIN_LEN:
             texts.append(t)
 
@@ -841,11 +841,11 @@ procedure FINGERPRINT_STYLE(archive A, output_path out, llm_config C):
 end procedure
 ```
 
-Phrase validation applies a deterministic prefilter (honorifics and capitalization heuristics) and an LLM phrase-ranking step, which removes probable proper names before final selection.
+Phrase validation is conducted in two stages: an initial deterministic filter (using heuristics based on honourifics and capitalisation), followed by an LLM-based ranking that deprioritises probable proper names prior to final selection.
 
-Rare-word selection may be ranked by the same LLM validation call, using capitalization ratios to deprioritize proper names before truncation.
+Rare-word selection may also be ranked by the same LLM validation, with capitalisation ratios used to reduce the prominence of proper names before truncation.
 
-### A.2 Rewrite (Fingerprint + Draft → Styled Draft)
+### A.2 Rewrite (Fingerprint Draft Styled Draft Styled Draft)
 
 **Inputs:** Fingerprint $\mathcal{F}$, input Markdown $x$, language model $\mathcal{R}_\theta$  
 **Output:** Rewritten Markdown $y$ and deviations report
@@ -854,7 +854,7 @@ Rare-word selection may be ranked by the same LLM validation call, using capital
 procedure APPLY_FINGERPRINT(fingerprint F, markdown_path in, output_path out, llm_config C):
     x ← read_text(in)
     x ← strip_base64_images(x)
-    x ← mask_non_voice_blocks(x)  # blockquotes, references, footnotes (and multi‑word quotes if non‑fiction)
+    x ← mask_non_voice_blocks(x)  # blockquotes, references, footnotes (and multi-word quotes if non-fiction)
     x ← mask_inline_citations(x)
     Mx ← compute_measurements(filter_non_voice(x))
     Hraw ← load_humanizer_guidelines(optional)
@@ -906,19 +906,19 @@ procedure REWRITE_WITH_ITERATIVE_REPAIR(fingerprint F, input x, llm_config C, ma
 end procedure
 ```
 
-### A.4 Worked micro-examples
+### A.4 Worked-Examples
 
-This section presents small examples that reflect the code's operations, allowing readers to verify calculations directly.
+This section provides concise examples that allow direct verification of calculations.
 
-**A.4.1 Punctuation rate per 1000 words.** For a filtered segment with 500 words and 18 semicolons:
+**A.4.1 Punctuation rate per 1000 words.** For a filtered segment of 500 words containing 18 semicolons:
 
 $$r_{\text{semicolon}} = 1000\cdot\frac{18}{500} = 36\ \text{per 1000 words}.$$
 
-**A.4.2 One-sentence paragraph rate.** For 20 paragraphs, 7 of which contain exactly one sentence:
+**A.4.2 One-sentence paragraph rate.** For 20 paragraphs, with 7 containing exactly one sentence:
 
 $$\rho_1 = 7/20 = 0.35.$$
 
-**A.4.3 Controller overlay band.** If the baseline quantile yields $v=5.0$ for comma density per 100 words, and `range_pct=0.15`, `min_width=0.05`, `max_width=6.0` hold:
+**A.4.3 Controller overlay band.** If the baseline quantile yields $v=5.0$ for comma density per 100 words, and `range_pct=0.15`, `min_width=0.05`, `max_width=6.0` are satisfied:
 
 $$w=\max(0.05, |5.0|\cdot 0.15)=0.75,$$
 
@@ -930,11 +930,11 @@ $$B_s=\sigma/\mu \approx 0.57.$$
 
 ---
 
-## Appendix B. Formal Constrained Decoding Framing
+## Appendix B. Formal Constrained Decoding Framing Decoding
 
-This section reframes decoding as a constrained optimisation or Markov decision process. For readers unfamiliar with the formalism, the key point is that the LLM is directed by measurable constraints, not latent embeddings.
+This section recasts decoding as a constrained optimisation or Markov decision process. For those unfamiliar with the formalism, the essential point is that the LLM is directed by measurable constraints, rather than latent embeddings.
 
-### B.1 Constrained Maximum A Posteriori Decoding
+### B.1 Constrained Maximum a Posteriori Decoding
 
 Let $p_\theta(y\mid x)$ denote the base LLM distribution. Constraints are indexed by $j=1,\dots,J$, each with statistics $\psi_j(y)$ and admissible sets $\mathcal{C}_j$.
 
@@ -950,7 +950,7 @@ In practice, $\mathcal{Y}_{hard}$ cannot be enumerated directly. The problem is 
 
 $$\hat y = \arg\max_{y \in \mathcal{Y}} \; \log p_\theta(y\mid x) - \sum_{j=1}^J \lambda_j \cdot g_j(\psi_j(y)) - \mu \cdot \mathcal{L}_{sem}(y;x),$$
 
-where $g_j(\cdot)$ is a non-negative violation function ($g_j(v)=0$ iff $v \in \mathcal{C}_j$), $\lambda_j \ge 0$ are Lagrange multipliers (from `validators.weights`), and $\mathcal{L}_{sem}$ enforces meaning preservation.
+where $g_j(\cdot)$ is a non-negative violation function ($g_j(v)=0$ if and only if $v \in \mathcal{C}_j$), $\lambda_j \ge 0$ are Lagrange multipliers (from `validators.weights`), and $\mathcal{L}_{sem}$ enforces meaning preservation.
 
 This approach is consistent with soft-constrained decoding in controllable generation.
 
@@ -999,9 +999,7 @@ Score:
 
 $$s_r(v) = \exp(-\alpha_r \cdot \text{viol}_r(v))$$
 
-Mapped JSON paths:
-- `/targets/punctuation/comma_density_per_100w`
-- `/targets/orthography/contractions_rate`
+Mapped JSON paths: - `/targets/punctuation/comma_density_per_100w` - `/targets/orthography/contractions_rate`
 
 ---
 
@@ -1015,9 +1013,7 @@ Score:
 
 $$s_h = 1 - \min(1, d_h)$$
 
-Mapped JSON:
-- `/targets/sentence/length_words/distribution`
-- `/targets/paragraph/length_sentences`
+Mapped JSON: - `/targets/sentence/length_words/distribution` - `/targets/paragraph/length_sentences`
 
 ---
 
@@ -1031,14 +1027,11 @@ Soft constraints:
 
 $$s_{lex}^{soft} = \exp(-\alpha_{lex} \cdot |f_y - f^*|)$$
 
-Mapped JSON:
-- `/lexicon/avoid_words`
-- `/lexicon/avoid_phrases`
-- `/lexicon/preferred_phrases`
+Mapped JSON: - `/lexicon/avoid_words` - `/lexicon/avoid_phrases` - `/lexicon/preferred_phrases`
 
 ---
 
-#### (4) Function‑word and stance signals
+#### (4) Function-word and stance signals
 
 For each rate signal (such as `hedge_rate`, `first_person_rate`), the relative deviation is:
 
@@ -1048,9 +1041,7 @@ Score:
 
 $$s_s = 1 - \min(1, d_s)$$
 
-Mapped JSON:
-- `/measurements/function_words`
-- `/measurements/stance_signals`
+Mapped JSON: - `/measurements/function_words` - `/measurements/stance_signals`
 
 ---
 
@@ -1072,9 +1063,7 @@ Acceptance levels:
 | **Warn** | $0.60 \le S < 0.75$ |
 | **Fail** | $S < 0.60$ or any hard violation |
 
-Mapped JSON:
-- `/validators/scoring/overall_threshold/pass`
-- `/validators/scoring/overall_threshold/warn`
+Mapped JSON: - `/validators/scoring/overall_threshold/pass` - `/validators/scoring/overall_threshold/warn`
 
 ---
 
@@ -1093,7 +1082,7 @@ Mapped JSON:
 
 ### C.4 Iterative Repair Stopping Rule
 
-Let $S_t$ denote the score at iteration $t$. The process stops when:
+Let $S_t$ denote the score at iteration $t$. The process terminates when:
 
 $$S_t \ge S_{pass} \quad \text{and} \quad H_t = 0$$
 
@@ -1103,13 +1092,13 @@ Otherwise, continue for up to $T_{max}$ repair passes.
 
 ## Appendix D. Mechanism of Fingerprint-Conditioned Rewriting
 
-This section explains how an explicit stylometric fingerprint guides an LLM to rewrite text in the target author style, despite the LLM's internal representations being latent and opaque. The process is formalised as external style conditioning through instruction embedding, constraint activation, and iterative projection.
+This section outlines how an explicit stylometric fingerprint guides an LLM to rewrite text in the target author style, even though the LLM's internal representations remain latent and opaque. The process is formalised as external style conditioning through instruction embedding, constraint activation, and iterative projection.
 
-For non‑experts, the essential idea is that the fingerprint acts as a checklist, and the audit loop enforces adherence to it.
+For non-experts, the essential point is that the fingerprint serves as a checklist, with the audit loop enforcing adherence.
 
 ---
 
-## D.1 From Stylometric Profile to Control Signals
+## D.1 from Stylometric Profile to Control Signals
 
 The style fingerprint $\mathcal{F}$ is not supplied to the LLM as raw statistics, but as a compiled control representation comprising:
 
@@ -1127,7 +1116,7 @@ where $\mathcal{I}(\mathcal{F})$ is a structured textual representation injected
 
 This compilation involves three main transformations:
 
-### (i) Constraint verbalisation
+### (I) Constraint Verbalisation
 
 Numeric constraints are rendered as qualitative instructions, for example:
 
@@ -1137,11 +1126,11 @@ Numeric constraints are rendered as qualitative instructions, for example:
 
 This converts $\psi_j(y)\in\mathcal{C}_j$ into behavioural descriptors.
 
-### (ii) Salience weighting
+### (Ii) Salience Weighting
 
 Constraint weights $w_j$ are reflected in prompt ordering, emphasis (phrasing, repetition), and explicit language such as "must" or "prefer".
 
-### (iii) Conflict resolution policy
+### (Iii) Conflict Resolution Policy
 
 The `controls.priority_order` field induces a partial order:
 
@@ -1149,7 +1138,7 @@ $$\text{meaning preservation} \succ \text{lexicon} \succ \text{sentence rhythm} 
 
 This ordering is verbalised to ensure that stylistic fidelity does not override semantic fidelity.
 
-Bounded stochastic variance, when enabled, allows a limited number of seeded micro‑operations (such as transition swaps or filler drops) per 1000 words. These edits are constrained, logged, and subordinate to the fingerprint, introducing human‑like irregularity without semantic drift.
+Bounded stochastic variance, when enabled, allows a limited number of seeded micro-operations (such as transition swaps or filler drops) per 1000 words. These edits are constrained, logged, and subordinate to the fingerprint, introducing human-like irregularity without semantic drift.
 
 ---
 
@@ -1199,7 +1188,7 @@ This view aligns with **energy-based constrained decoding**, though implemented 
 
 A central observation is that **global style emerges from the aggregation of local decisions**:
 
-### Sentence rhythm
+### Sentence Rhythm
 
 Sentence length distributions arise from:
 
@@ -1209,7 +1198,7 @@ Sentence length distributions arise from:
 
 The histogram constraint does not enforce exact lengths, but biases the *distribution of stopping times*.
 
-### Paragraph structure
+### Paragraph Structure
 
 Paragraph rhythm emerges from:
 
@@ -1217,7 +1206,7 @@ Paragraph rhythm emerges from:
 - probability of single-sentence termination  
 - continuation bias under discourse coherence  
 
-### Lexical tone
+### Lexical Tone
 
 Preferred phrases and avoided words act as **local energy barriers** in lexical space, steering generation toward author-characteristic idioms.
 
@@ -1274,7 +1263,7 @@ $$S(y^{(t)};\mathcal{F}) \ge S_{pass} \quad \land \quad H_t = 0$$
 
 Three properties of modern instruction-tuned LLMs make this approach viable:
 
-### (i) Rich latent disentanglement
+### (I) Rich Latent Disentanglement
 
 Although not perfectly disentangled, latent spaces exhibit partial separability between:
 
@@ -1285,7 +1274,7 @@ Although not perfectly disentangled, latent spaces exhibit partial separability 
 
 Stylometric constraints align with axes the model already encodes.
 
-### (ii) Strong instruction adherence
+### (Ii) Strong Instruction Adherence
 
 Instruction-tuned models approximate constrained decoding by:
 
@@ -1293,7 +1282,7 @@ Instruction-tuned models approximate constrained decoding by:
 - preserving global objectives across paragraphs  
 - rebalancing generation probabilities dynamically  
 
-### (iii) Redundancy in stylistic signals
+### (Iii) Redundancy in Stylistic Signals
 
 Writing style is **overdetermined**:
 
@@ -1309,7 +1298,7 @@ Thus the fingerprint need not be complete to be effective.
 
 The system explicitly models and detects the principal failure classes.
 
-### D.8.1 Semantic drift
+### D.8.1 Semantic Drift
 
 Detected by:
 - entity mismatch  
@@ -1320,7 +1309,7 @@ Policy:
 - semantic constraints are hard  
 - drift triggers rejection and repair  
 
-### D.8.2 Over-fitting to sonstraints
+### D.8.2 Over-Fitting to Sonstraints
 
 Symptoms:
 - unnaturally uniform sentence lengths  
@@ -1336,7 +1325,7 @@ Mitigation:
 - stochastic sampling  
 - soft penalties  
 
-### D.8.3 Constraint incompatibility
+### D.8.3 Constraint Incompatibility
 
 Occurs when:
 - input content structure is incompatible with author rhythm  
@@ -1499,7 +1488,7 @@ Recommended sufficient tolerances are:
 $$[a_j, b_j] = [\mu_j - 2\sigma_j,\; \mu_j + 2\sigma_j]$$
 
 - For histogram constraints:
-$$\tau_j \ge 2 \cdot \mathbb{E}[W_1(\mathbf{h},\mathbf{h}')]$$
+$$\tau_j \ge 2 \cdot \mathbb{E}[W_1(\mathbf{h},\mathbf{h}')],$$
 
 where $\mathbf{h}$ and $\mathbf{h}'$ are histograms from independent corpus samples.
 
@@ -1553,15 +1542,15 @@ This perspective clarifies the necessity of tolerances, the ill-posed nature of 
 
 ---
 
-## Appendix F. Comparison with Fine-Tuning, LoRA
+## Appendix F. Comparison with Fine-Tuning LoRA Lora
 
-This section places Stylometric-Transfer in the context of existing approaches to author-style modelling and controlled generation, with emphasis on transparency and editorial control.
+This section situates Stylometric-Transfer amongst existing approaches to author-style modelling and controlled generation, with particular attention to transparency and editorial control.
 
 ---
 
 ## F.1 Taxonomy of Style Modelling Approaches
 
-Four main paradigms may be distinguished:
+Four principal paradigms may be distinguished:
 
 | Paradigm | Representation | Training | Interpretability | Editability |
 |----------|----------------|----------|------------------|-------------|
@@ -1688,7 +1677,7 @@ $$N \gg 10^4 \text{ tokens}$$
 
 to stabilise latent style representations.
 
-Stylometric-Transfer requires only enough data to estimate low-variance statistics, often $N \approx 10^3-10^4$ tokens, and remains robust on heterogeneous corpora.
+Stylometric-Transfer requires only sufficient data to estimate low-variance statistics, often $N \approx 10^3-10^4$ tokens, and remains robust on heterogeneous corpora.
 
 ---
 
@@ -1708,43 +1697,43 @@ At the level of histogram mixtures, range interpolation, and lexicon unions, Sty
 
 ## F.8 Interpretability and Scientific Value
 
-From a scientific standpoint, fine-tuning uncovers unknown features, embeddings encode unlabelled dimensions, and Stylometric-Transfer recovers measurable linguistic variables. This approach enables hypothesis testing, ablation studies, stylistic causality analysis, and reproducible experiments.
+From a scientific perspective, fine-tuning uncovers unknown features, embeddings encode unlabelled dimensions, and Stylometric-Transfer recovers measurable linguistic variables. This approach enables hypothesis testing, ablation studies, stylistic causality analysis, and reproducible experiments.
 
 ---
 
 ## F.9 Summary
 
-Stylometric-Transfer diverges from existing methods by externalising style as explicit constraints, avoiding training and latent embeddings, enabling auditability and editorial control, and supporting theoretical analysis of feasibility and convergence. It defines where style may reside in feature space, rather than learning what style is.
+Stylometric-Transfer departs from prevailing methods by externalising style as a set of explicit constraints. This approach avoids reliance on training or latent embeddings, thereby enabling auditability and editorial oversight, and supporting theoretical analysis of feasibility and convergence. Rather than inferring what style is, it delineates where style may reside within feature space.
 
 ---
 
-## F.10 Comparison to practical pipelines
+## F.10 Comparison to Practical Pipelines
 
-In practice, teams seldom deploy a single pure paradigm. Systems regarded as "best-of-class" typically combine several elements: an instruction-tuned LLM, guardrails for structure and meaning, some form of evaluation (automatic and human), and, when budgets permit, training-time specialisation (fine-tuning or adapters).
+In practice, teams rarely deploy a single, unmodified paradigm. Systems considered "best-of-class" typically combine several components: an instruction-tuned large language model, guardrails for structure and meaning, some form of evaluation (both automatic and human), and, when resources allow, training-time specialisation (such as fine-tuning or adapters).
 
-The table below compares Stylometric-Transfer to common high-performing alternatives as they are typically used in the field. The intention is not to claim superiority, but to clarify trade-offs.
+The table below contrasts Stylometric-Transfer with common high-performing alternatives as they are typically implemented. The intention is not to assert superiority, but to clarify the relevant trade-offs.
 
 | Approach (typical) | Strengths | Weaknesses | When it tends to win |
 | --- | --- | --- | --- |
-| Prompt-only style steering (LLM + "write like X") | Lowest engineering cost; fast iteration; can be effective for broad register shifts | Non-auditable; fragile to prompt drift; hard to reproduce; style can collapse into generic LLM voice; meaning drift is common without extra checks | Casual rewrites; low-stakes editing; early prototyping |
-| Agentic / iterative editing (LLM + critique loops) | Better compliance via self-critique; can catch formatting/consistency errors; flexible to new constraints | More latency/cost; can over-edit and introduce drift; "improvement" can be subjective and unstable | Long documents where structure matters; when a human reviewer is in the loop |
-| Fine-tuned author or domain model | Highest imitation fidelity in-domain; less prompt overhead; can be fast at inference once trained | Opaque; expensive to train and update; difficult to verify what changed; risky for impersonation; hard to parameterise partial style knobs | Narrow, stable domain with large data; high-volume generation; strict internal style guides |
-| LoRA/adapters for style or domain | Cheaper than full fine-tune; modular; can switch adapters | Still opaque; style dimensions entangled; multiple adapters can conflict; auditability remains limited | Medium-scale specialisation; internal domain conditioning |
-| Latent style embeddings + conditional generation | Compact conditioning; can interpolate styles; integrates with learnt pipelines | Hard to interpret; evaluation difficult; risk of content leakage into style vector | Research settings; controlled datasets; style mixing experiments |
-| Detector-guided "humanization" optimisation | Can target a specific detector or proxy; easy to define an objective | Highly vulnerable to Goodhart's law; may produce adversarial artefacts; can harm meaning and readability | When the objective is explicitly "reduce detector score" (not recommended for general writing) |
-| **Stylometric-Transfer (this work)** | Explicit, versionable constraints; local grounding; stable reproducibility; clear deviation reporting; integrates humanization as auditable mechanisms | Limited ceiling on subtle stylistic phenomena; depends on LLM compliance; chunking introduces boundary effects; heuristics can mis-segment | When auditability matters; when tunable controls are needed; when per-author JSON artefacts are preferred over opaque weights |
+| Prompt-only style steering (LLM + "write like X") | Lowest engineering cost, rapid iteration, can be effective for broad register shifts | Non-auditable, fragile to prompt drift, difficult to reproduce, style may collapse into generic LLM voice, meaning drift is common without additional checks | Casual rewrites, low-stakes editing, early prototyping |
+| Agentic / iterative editing (LLM + critique loops) | Improved compliance via self-critique, can identify formatting or consistency errors, flexible to new constraints | Greater latency and cost, risk of over-editing and drift, "improvement" can be subjective and unstable | Long documents where structure is important, when a human reviewer is involved |
+| Fine-tuned author or domain model | Highest imitation fidelity in-domain, reduced prompt overhead, can be efficient at inference once trained | Opaque, costly to train and update, difficult to verify changes, risky for impersonation, challenging to parameterise partial style controls | Narrow, stable domains with large datasets, high-volume generation, strict internal style guides |
+| LoRA/adapters for style or domain | Less expensive than full fine-tuning, modular, adapters can be switched | Still opaque, style dimensions may be entangled, multiple adapters can conflict, auditability remains limited | Medium-scale specialisation, internal domain conditioning |
+| Latent style embeddings + conditional generation | Compact conditioning, can interpolate styles, integrates with learnt pipelines | Difficult to interpret, evaluation is challenging, risk of content leakage into style vector | Research settings, controlled datasets, style mixing experiments |
+| Detector-guided "humanization" optimisation | Can target a specific detector or proxy, objective is easily defined | Highly susceptible to Goodhart's law, may produce adversarial artefacts, can impair meaning and readability | When the explicit objective is to reduce detector score (not recommended for general writing) |
+| **Stylometric-Transfer (this work)** | Explicit, versionable constraints, local grounding, stable reproducibility, clear deviation reporting, integrates humanization as auditable mechanisms | Limited ceiling for subtle stylistic phenomena, depends on LLM compliance, chunking introduces boundary effects, heuristics may mis-segment | When auditability is required, when tunable controls are needed, when per-author JSON artefacts are preferred over opaque weights |
 
-### F.10.1 Explicit constraints in practice
+### F.10.1 Explicit Constraints in Practice
 
-Two practical observations explain why explicit constraints can compete with more "powerful" learnt approaches in real deployments. First, human-in-the-loop editing benefits from inspectability. When a rewrite is not quite right, a JSON fingerprint and a deviations report make it clear which parameter to adjust. In contrast, a fine-tuned model offers few actionable levers beyond retraining or prompt adjustment. Second, many style differences are low-dimensional and stable. In many domains, the most discernible gains stem from a handful of stable signals - sentence rhythm, punctuation, discourse markers, function-word balance, and a small set of lexical preferences. Making those explicit yields predictable control, even if it does not capture every subtlety.
+Two practical observations help explain why explicit constraints can compete with more elaborate learnt approaches in real deployments. First, human-in-the-loop editing benefits from inspectability. When a rewrite is unsatisfactory, a JSON fingerprint and a deviations report indicate which parameter requires adjustment. By contrast, a fine-tuned model offers few actionable levers beyond retraining or prompt modification. Second, many style differences are low-dimensional and stable. In many domains, the most discernible improvements arise from a limited set of stable signals - sentence rhythm, punctuation, discourse markers, function-word balance, and a small number of lexical preferences. Making these explicit yields predictable control, even if not every subtlety is captured.
 
-### F.10.2 Where learnt approaches retain an advantage
+### F.10.2 Where Learnt Approaches Retain an Advantage
 
 Learnt approaches retain an advantage when style is expressed in high-dimensional ways that are difficult to capture with lightweight metrics: nuanced syntactic alternations, idiomatic collocations, long-range narrative structure, and pragmatic implicature. In such regimes, explicit constraints may approximate the outer shell of the voice (cadence and surface markers) without fully reproducing the deeper texture.
 
 ---
 
-## Appendix G. JSON schema
+## Appendix G. JSON Schema
 
 ```json
 {
@@ -2235,9 +2224,13 @@ Learnt approaches retain an advantage when style is expressed in high-dimensiona
 
 ---
 
-## Appendix H. Tunables schema
+## Appendix H. Tunables Schema
 
-`config.tunables.json` provides deterministic control over humanizer conflict thresholds and basic sanity checks, such as line-count change warnings, during style application. When a fingerprint is generated, the current tunables are optionally embedded under `metadata.extraction.tunables_snapshot` to preserve the exact settings used for provenance. The following schema outlines the supported keys and types:
+The tunables schema provides deterministic parameters for humanizer conflict thresholds and basic validation, including line-count change warnings, during style application. When a fingerprint is generated, the current tunables may be embedded under the tunables_snapshot key to document the precise settings used for provenance. The schema below specifies the supported keys and types:
+
+`config.tunables.json`
+
+`metadata.extraction.tunables_snapshot`
 
 ```json
 {
@@ -2462,7 +2455,7 @@ Learnt approaches retain an advantage when style is expressed in high-dimensiona
 
 Humanization guidelines are adapted from the humanizer skill in softaworks/agent-toolkit by @leonardocouy.
 
-### H.1 Tunable definitions
+### H.1 Tunable Definitions
 
 - `em_dash_keep_rate`: if the fingerprint’s em dash rate (per 1,000 words) meets or exceeds this value, the rule to avoid em dashes is set aside as conflicting.
 - `hedge_keep_rate`: if the fingerprint’s hedging rate (per 1,000 words) meets or exceeds this value, rules discouraging hedging are set aside.
@@ -2501,9 +2494,9 @@ Humanization guidelines are adapted from the humanizer skill in softaworks/agent
 
 ---
 
-## Appendix I. Stylometry And HUMANIZATION: faq And glossary
+## Appendix I. Stylometry and HUMANIZATION: FAQ and Glossary
 
-This appendix is intentionally verbose and is intended for readers seeking clarity between textbook definitions and code.
+This appendix is intentionally detailed and is intended for readers seeking clarification between textbook definitions and code.
 
 ### I.1 Glossary
 
@@ -2513,13 +2506,13 @@ This appendix is intentionally verbose and is intended for readers seeking clari
 
 **Rate per 1,000 words** A normalised count: $r = 1000 \cdot C / W$. This rescales event counts (commas, semicolons, hedges) so that texts of different lengths become comparable.
 
-**Histogram (probability distribution)** A vector of bin probabilities $\mathbf{h}$ such that $\sum_b h_b = 1$. Histograms are used for sentence-length and paragraph-length distributions because "shape" matters (variance and tails) even when means match.
+**Histogram (probability distribution)** A vector of bin probabilities $\mathbf{h}$ such that $\sum_b h_b = 1$. Histograms are used for sentence-length and paragraph-length distributions because the "shape" matters (variance and tails) even when means match.
 
-**Entropy** A measure of spread. If probabilities are $p_i$, then $H=-\sum_i p_i\log p_i$. High entropy means "many categories are used fairly evenly"; low entropy means "mass is concentrated in a few categories". In this project, entropy is used as a proxy for variety (punctuation variety; function-word variety; character-trigram texture).
+**Entropy** A measure of spread. If probabilities are $p_i$, then $H=-\sum_i p_i\log p_i$. High entropy indicates that many categories are used fairly evenly; low entropy indicates that mass is concentrated in a few categories. In this project, entropy is used as a proxy for variety (punctuation variety, function-word variety, character-trigram texture).
 
-**KL divergence** If $P$ is an observed distribution and $Q$ is a reference distribution, then: $$D_{\\mathrm{KL}}(P\\|Q)=\\sum_i P_i\\log\\frac{P_i}{Q_i}.$$ It is asymmetric. In operational terms: it penalises "surprising under $Q$" mass in $P$. The project uses KL-derived measures to quantify how far a rewrite drifts from the fingerprint in distributional features.
+**KL divergence** If $P$ is an observed distribution and $Q$ is a reference distribution, then: $$D_{\\mathrm{KL}}(P\\|Q)=\\sum_i P_i\\log\\frac{P_i}{Q_i}.$$ It is asymmetric. In operational terms, it penalises mass in $P$ that is surprising under $Q$. The project uses KL-derived measures to quantify how far a rewrite drifts from the fingerprint in distributional features.
 
-**Jensen–Shannon divergence (JSD)** A symmetric, smoothed divergence derived from KL: $$\\mathrm{JSD}(P,Q)=\\tfrac{1}{2}D_{\\mathrm{KL}}(P\\|M)+\\tfrac{1}{2}D_{\\mathrm{KL}}(Q\\|M), \\quad M=\\tfrac{1}{2}(P+Q).$$ JSD is bounded and tends to be easier to interpret as a "distance-like" score for histograms.
+**Jensen–Shannon divergence (JSD)** A symmetric, smoothed divergence derived from KL: $$\\mathrm{JSD}(P,Q)=\\tfrac{1}{2}D_{\\mathrm{KL}}(P\\|M)+\\tfrac{1}{2}D_{\\mathrm{KL}}(Q\\|M), \\quad M=\\tfrac{1}{2}(P+Q).$$ JSD is bounded and tends to be easier to interpret as a distance-like score for histograms.
 
 **Burstiness (coefficient of variation)** For a length sequence $\\ell$, burstiness is $B = \\sigma(\\ell)/\\mu(\\ell)$. It measures variability relative to the mean. LLM outputs often have artificially low burstiness; many human authors do not.
 
@@ -2531,37 +2524,37 @@ This appendix is intentionally verbose and is intended for readers seeking clari
 
 **Controller overlay** A per-chunk adjustment to target ranges (for example, nudging sentence-length mean towards a sampled quantile of the corpus distribution) intended to introduce author-like variability without random drift. It is deterministic given a seed and tunables.
 
-**Bounded stochastic variance** Seeded micro-edits (small operations) applied under strict caps (operations per 1,000 words, allowed operation set). The word "bounded" is key: it is designed to be auditable and prevent runaway randomness.
+**Bounded stochastic variance** Seeded micro-edits (small operations) applied under strict caps (operations per 1,000 words, allowed operation set). The word "bounded" is key: it is designed to be auditable and to prevent excessive randomness.
 
-**Chunking** Splitting input Markdown into smaller parts so each LLM call stays within a token budget. Chunking is not just a performance hack; it affects distributional control. Smaller chunks reduce per-call timeouts and allow more local variability, but can increase risk of global inconsistencies if constraints are not managed carefully.
+**Chunking** Splitting input Markdown into smaller parts so each LLM call remains within a token budget. Chunking is not solely a performance measure; it affects distributional control. Smaller chunks reduce per-call timeouts and allow more local variability, but can increase the risk of global inconsistencies if constraints are not managed carefully.
 
-**Deviation report** A structured record of constraint conflicts, style drifts, and any deterministic fixups applied after the LLM output. Deviations are the audit trail.
+**Deviation report** A structured record of constraint conflicts, style drifts, and any deterministic fixups applied after the LLM output. Deviations constitute the audit trail.
 
 ### I.2 FAQ
 
 **Q: Why does stylometry often focus on function words?** Function words are frequent, relatively topic-invariant, and difficult to consciously control. If two texts match on many topic words but diverge strongly on function-word balance and connective habits, the style is plausibly different even if the topic is the same.
 
-**Q: Why use per-1,000-word rates rather than raw counts?** Raw counts scale with length and can be misleading. Normalisation makes style density comparable. It also makes a rewrite audit meaningful: if a 2,000-word text has 120 commas, the comma density is 60 per 1,000 words. If the rewrite has 30 commas, density is 15 per 1,000 words, signalling compression or a shift to simpler sentence structure.
+**Q: Why use per-1,000-word rates rather than raw counts?** Raw counts scale with length and can be misleading. Normalisation makes style density comparable. It also makes a rewrite audit meaningful: if a 2,000-word text has 120 commas, the comma density is 60 per 1,000 words. If the rewrite has 30 commas, density is 15 per 1,000 words, indicating compression or a shift to simpler sentence structure.
 
 **Q: Why store histograms instead of just mean and standard deviation?** The distribution’s tails often carry stylistic meaning. Many authors occasionally produce very short or very long sentences. LLMs tend to regress to the middle. A histogram preserves where the mass sits across bins, which is a more direct representation of rhythm than a single mean.
 
 **Q: If the corpus contains quotations, why filter them at all?** Quotations can represent other voices and content. For non-fiction, long quoted passages are typically the speech of sources, not the author’s own style. For fiction, quoted dialogue is part of the author’s craft and should usually be included. The project therefore detects fiction versus non-fiction and changes the quote-handling policy accordingly, with an explicit message and manual overrides.
 
-**Q: Why not use a full syntactic parser or a transformer embedding for deeper style?** You can, but you pay for it: dependencies, latency, fragility, and reduced auditability. The philosophy here is to measure what you can defend. A smaller set of stable, interpretable features often provides more engineering leverage than a high-dimensional embedding whose drift is hard to diagnose.
+**Q: Why not use a full syntactic parser or a transformer embedding for deeper style?** Such approaches are possible, but they entail costs: dependencies, latency, fragility, and reduced auditability. The philosophy here is to measure what can be defended. A smaller set of stable, interpretable features often provides more engineering leverage than a high-dimensional embedding whose drift is difficult to diagnose.
 
-**Q: Is the humanization score a detector?** No. It is a dashboard metric. It is meant to indicate whether the rewrite became more uniform, more repetitive, or more distributionally distant from the fingerprint. It should be interpreted like a unit test: a failing unit test does not prove your program is wrong in every way, but it is a useful signal that something is off.
+**Q: Is the humanization score a detector?** No. It is a dashboard metric. It is intended to indicate whether the rewrite became more uniform, more repetitive, or more distributionally distant from the fingerprint. It should be interpreted like a unit test: a failing unit test does not prove a program is wrong in every way, but it is a useful signal that something is off.
 
-**Q: Why do you sometimes want more chunks than token limits require?** Variability is easier to express locally. If you want a high sentence-length standard deviation, rewriting an entire document as one chunk can push the model towards a smooth compromise style. Smaller chunks allow the controller overlay to sample different quantiles across chunks (deterministically), producing natural dispersion while still keeping within global constraints.
+**Q: Why do you sometimes want more chunks than token limits require?** Variability is easier to express locally. If a high sentence-length standard deviation is desired, rewriting an entire document as one chunk can push the model towards a smooth compromise style. Smaller chunks allow the controller overlay to sample different quantiles across chunks (deterministically), producing natural dispersion while still keeping within global constraints.
 
-**Q: Doesn’t chunking risk losing coherence or dropping content?** Yes, and the project treats this as a first-class failure mode. It provides: (i) deterministic preservation of protected regions (blockquotes, references, footnotes, citations), (ii) line, word, and paragraph change warnings, and (iii) optional section restoration when headings go missing. Chunking is therefore paired with post-rewrite checks rather than treated as a blind splitting strategy.
+**Q: Does chunking risk losing coherence or dropping content?** Yes, and the project treats this as a primary failure mode. It provides: (i) deterministic preservation of protected regions (blockquotes, references, footnotes, citations), (ii) line, word, and paragraph change warnings, and (iii) optional section restoration when headings are missing. Chunking is therefore paired with post-rewrite checks rather than treated as a blind splitting strategy.
 
-**Q: Why keep an explicit JSON fingerprint rather than fine-tune a model?** An explicit fingerprint is inspectable, editable, and versionable. It gives editorial authority: you can see what the system believes about the author’s style and change it.
+**Q: Why keep an explicit JSON fingerprint rather than fine-tune a model?** An explicit fingerprint is inspectable, editable, and versionable. It provides editorial authority: one can see what the system believes about the author’s style and change it.
 
-Fine-tuning and latent embeddings offer considerable potential; nonetheless, they present challenges for auditability and interpretability, often conflating content, stylistic features, and safety-related behaviours.
+Fine-tuning and latent embeddings offer considerable potential; however, they present challenges for auditability and interpretability, often conflating content, stylistic features, and safety-related behaviours.
 
-The most common stylometric error is topic leakage - where signals attributed to "style" are, in fact, reflections of the author's preferred subject matter. Over-confidence presents another risk: stylometric scores may be mistaken for definitive proof, rather than recognized as probabilistic and context-dependent indicators. The approach outlined here attempts to address both pitfalls by filtering out proper-name phrases from lexical signals and focusing on ranges and distributions rather than single thresholds.
+The most common stylometric error is topic leakage - signals attributed to "style" may, in fact, reflect the author's preferred subject matter. Over-confidence presents another risk: stylometric scores may be mistaken for definitive proof, rather than recognized as probabilistic and context-dependent indicators. The approach outlined here attempts to address both pitfalls by filtering out proper-name phrases from lexical signals and focusing on ranges and distributions rather than single thresholds.
 
-Significant changes in word count following a rewrite should be regarded as a potential threat to meaning preservation. A marked reduction may suggest summarisation, while substantial expansion could imply the introduction of extraneous detail. In such cases, the deviations report and count-change warnings ought to prompt manual review or the tightening of constraints (for instance, by adjusting chunk size, retry thresholds, or imposing stricter requirements to preserve structure).
+Significant changes in word count following a rewrite should be regarded as a potential threat to meaning preservation. A marked reduction may suggest summarisation, while substantial expansion could imply the introduction of extraneous detail. In such cases, the deviations report and count-change warnings should prompt manual review or the tightening of constraints (for instance, by adjusting chunk size, retry thresholds, or imposing stricter requirements to preserve structure).
 
 ---
 
