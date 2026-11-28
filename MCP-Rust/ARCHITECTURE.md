@@ -92,7 +92,7 @@ markdown -> strip base64 images -> mask non-voice blocks -> mask citations
                                    v
               keep best-scoring attempt per chunk
                                    v
-         restore_placeholders -> apply_mandatory_humanizer
+ apply_mandatory_humanizer -> validate_placeholders -> restore_placeholders
                                    v
          final compliance + calibrated probability
 ```
@@ -104,8 +104,12 @@ Notes:
   duplicate content is deduplicated naturally.
 - `apply` returns `final_markdown`, `deviations`, `postprocess_changes`,
   `compliance`, `style_match_probability`, and `chunks`.
-- Post-processing runs on restored text, and final compliance is recomputed
-  afterwards so the reported score reflects what was actually written.
+- Post-processing runs before restoration to protect masked material. Missing
+ or duplicated placeholders fail explicitly. Final compliance and probability
+ are computed from the restored, post-processed document.
+- Repetition measurements use borrowed token windows instead of allocating a
+ separate string for each n-gram.
+- Only deviations from the selected rewrite attempt are retained.
 
 ---
 
@@ -167,8 +171,8 @@ diffed against the Python originals and updated without touching code.
 ## 8. Transports
 
 **stdio** reads lines from stdin; each line is one JSON-RPC message. Requests
-without an `id`, and any method starting with `notifications/`, produce no
-response.
+without an `id` produce no response when they are valid JSON-RPC notifications.
+Malformed requests receive explicit protocol errors.
 
 **HTTP** is a hand-rolled HTTP/1.1 listener on a `TcpListener` with a
 single-threaded accept loop. It is a local convenience surface, not a production

@@ -9,6 +9,27 @@ use crate::measurements::compute_measurements;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    #[test]
+    fn distribution_identity_and_separation() {
+        assert!(jensen_shannon_divergence(&[0.5, 0.5], &[0.5, 0.5]).abs() < 1e-12);
+        assert!(jensen_shannon_divergence(&[1.0, 0.0], &[0.0, 1.0]) > 0.0);
+        assert!((cosine_similarity(&[1.0, 2.0], &[1.0, 2.0]) - 1.0).abs() < 1e-12);
+        assert_eq!(cosine_similarity(&[1.0, 0.0], &[0.0, 1.0]), 0.0);
+    }
+    #[test]
+    fn compliance_is_bounded_and_deterministic() {
+        let source = "The report describes a finding. However, more evidence is needed.";
+        let fp = json!({"measurements": compute_measurements(source),"targets":{},"validators":{}});
+        let first = compute_style_compliance(&fp, source);
+        assert_eq!(first, compute_style_compliance(&fp, source));
+        let score = first["score"].as_f64().unwrap();
+        assert!((0.0..=1.0).contains(&score));
+    }
+}
+
 /// Clamp into `[0, 1]`.
 pub fn clamp01(x: f64) -> f64 {
     if x < 0.0 {
@@ -208,11 +229,26 @@ pub fn compute_style_compliance(fingerprint: &Value, output_text: &str) -> Value
     }
 
     let dict_sections: [(&[&str], &str, &str, f64); 8] = [
-        (&["punctuation", "rates_per_1000w"], "punctuation", "punctuation", 0.5),
+        (
+            &["punctuation", "rates_per_1000w"],
+            "punctuation",
+            "punctuation",
+            0.5,
+        ),
         (&["stance_signals"], "stance", "stance", 0.6),
         (&["rhetoric_moves"], "rhetoric_moves", "rhetoric_moves", 0.6),
-        (&["epistemic_profile"], "epistemic_profile", "epistemic_profile", 0.6),
-        (&["paragraph_cadence"], "paragraph_cadence", "paragraph_cadence", 0.6),
+        (
+            &["epistemic_profile"],
+            "epistemic_profile",
+            "epistemic_profile",
+            0.6,
+        ),
+        (
+            &["paragraph_cadence"],
+            "paragraph_cadence",
+            "paragraph_cadence",
+            0.6,
+        ),
         (&["syntax_texture"], "syntax_texture", "syntax_texture", 0.6),
         (
             &["lexical_avoidance", "category_rates_per_1000w"],
@@ -234,7 +270,6 @@ pub fn compute_style_compliance(fingerprint: &Value, output_text: &str) -> Value
             scores.numeric_section(fp_val, out_val, section, prefix, threshold);
         }
     }
-
 
     // Orthography signals (fixed key set).
     for key in ["contractions_rate", "oxford_comma_signal"] {
@@ -333,7 +368,11 @@ pub fn jensen_shannon_divergence(p: &[f64], q: &[f64]) -> f64 {
     }
     let pp = normalize_distribution(p);
     let qq = normalize_distribution(q);
-    let m: Vec<f64> = pp.iter().zip(qq.iter()).map(|(a, b)| (a + b) / 2.0).collect();
+    let m: Vec<f64> = pp
+        .iter()
+        .zip(qq.iter())
+        .map(|(a, b)| (a + b) / 2.0)
+        .collect();
     let eps = 1e-12;
     let kl = |a: &[f64], b: &[f64]| -> f64 {
         let mut out = 0.0;
@@ -516,7 +555,6 @@ pub fn compare_distribution_dicts(
     }))
 }
 
-
 /// Extract an estimated corpus word count from a fingerprint.
 fn fingerprint_word_estimate(fp: &Value) -> u64 {
     for path in [
@@ -585,8 +623,6 @@ pub fn default_similarity_weights() -> BTreeMap<String, f64> {
     .map(|(name, weight)| (name.to_string(), weight))
     .collect()
 }
-
-
 
 /// Compute interpretable similarity between two fingerprints.
 ///
@@ -669,7 +705,6 @@ pub fn compute_fingerprint_similarity(
     if let Some(v) = compare_numeric_dicts(&rep_a, &rep_b) {
         components.insert("repetition".to_string(), v);
     }
-
 
     // Lexical overlap components (always present, possibly 0.0 similarity).
     let lex_a = fingerprint_a.get("lexicon").unwrap_or(&empty);
@@ -778,4 +813,3 @@ pub fn compute_fingerprint_similarity(
         "weights": weights
     }))
 }
-

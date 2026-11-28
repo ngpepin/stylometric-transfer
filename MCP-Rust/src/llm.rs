@@ -46,7 +46,8 @@ impl LlmConfig {
 
     /// Parse configuration from a JSON string (same shape as `config.llm.json`).
     pub fn parse(raw: &str) -> Result<Self, String> {
-        let data: Value = serde_json::from_str(raw).map_err(|e| format!("invalid config JSON: {e}"))?;
+        let data: Value =
+            serde_json::from_str(raw).map_err(|e| format!("invalid config JSON: {e}"))?;
         let mut cfg = LlmConfig::default();
         if let Some(v) = data.get("api_key").and_then(Value::as_str) {
             cfg.api_key = v.to_string();
@@ -100,6 +101,26 @@ impl LlmConfig {
     pub fn scaled_temperature(&self, multiplier: f64) -> f64 {
         (self.temperature * multiplier).clamp(0.0, 2.0)
     }
+
+    /// Resolve a caller-supplied model roster against the server configuration.
+    /// Only model identifiers are accepted from MCP callers; endpoint credentials
+    /// remain under the server operator's control.
+    pub fn model_roster(&self, models: &[String]) -> Result<Vec<Self>, String> {
+        if models.is_empty() {
+            return Ok(vec![self.clone()]);
+        }
+        models
+            .iter()
+            .map(|model| {
+                if model.trim().is_empty() {
+                    return Err("roster model must not be empty".into());
+                }
+                let mut config = self.clone();
+                config.model = model.clone();
+                Ok(config)
+            })
+            .collect()
+    }
 }
 
 /// A single chat message.
@@ -120,14 +141,6 @@ impl Message {
     pub fn user(content: impl Into<String>) -> Self {
         Self {
             role: "user".into(),
-            content: content.into(),
-        }
-    }
-
-    /// Construct an `assistant` role message.
-    pub fn assistant(content: impl Into<String>) -> Self {
-        Self {
-            role: "assistant".to_string(),
             content: content.into(),
         }
     }
@@ -188,7 +201,10 @@ pub fn chat_completions(
                 if status == 429 || (500..=599).contains(&status) {
                     last_err = format!("LLM call failed ({status}): {}", truncate(&body, 500));
                 } else if status >= 400 {
-                    return Err(format!("LLM call failed ({status}): {}", truncate(&body, 1000)));
+                    return Err(format!(
+                        "LLM call failed ({status}): {}",
+                        truncate(&body, 1000)
+                    ));
                 } else {
                     let data: Value = serde_json::from_str(&body)
                         .map_err(|e| format!("invalid LLM JSON response: {e}"))?;
@@ -210,8 +226,8 @@ pub fn chat_completions(
             Err(e) => last_err = format!("LLM transport error: {e}"),
         }
         if attempt < cfg.max_retries {
-            let backoff = (cfg.backoff_base_seconds * 2f64.powi(attempt as i32))
-                .min(cfg.backoff_max_seconds);
+            let backoff =
+                (cfg.backoff_base_seconds * 2f64.powi(attempt as i32)).min(cfg.backoff_max_seconds);
             let jitter = rand::random::<f64>() * backoff * 0.2;
             std::thread::sleep(Duration::from_millis(((backoff + jitter) * 1000.0) as u64));
         }
@@ -221,7 +237,6 @@ pub fn chat_completions(
         cfg.max_retries + 1
     ))
 }
-
 
 /// Parse model output into JSON, tolerating code fences and surrounding prose.
 ///

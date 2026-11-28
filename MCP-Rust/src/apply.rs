@@ -45,13 +45,37 @@ pub struct ApplyOptions {
     pub author_name: Option<String>,
     /// Extra style-loop retries after the first attempt.
     pub max_retries: Option<u32>,
+    /// Variation preset; defaults to the embedded perplexity_level.
+    pub perplexity: Option<String>,
+    /// Optional model identifiers, rotated by chunk.
+    pub roster: Vec<String>,
+    /// Seeded shuffle of each full roster cycle, or round robin when absent.
+    pub roster_seed: Option<u64>,
+}
+
+fn roster_indices(size: usize, count: usize, seed: Option<u64>) -> Vec<usize> {
+    use rand::{seq::SliceRandom, SeedableRng};
+    if size == 0 {
+        return Vec::new();
+    }
+    let mut rng = seed.map(rand::rngs::StdRng::seed_from_u64);
+    let mut result = Vec::with_capacity(count);
+    while result.len() < count {
+        let mut cycle: Vec<usize> = (0..size).collect();
+        if let Some(rng) = &mut rng {
+            cycle.shuffle(rng);
+        }
+        result.extend(cycle);
+    }
+    result.truncate(count);
+    result
 }
 
 /// Collected placeholder mappings from every masking pass.
 type Masks = BTreeMap<String, String>;
 
 /// Apply every masking pass and merge the produced placeholder tables.
-fn mask_all(markdown: &str) -> (String, Masks) {
+fn mask_all(markdown: &str, preserve_quotes: bool) -> (String, Masks) {
     let mut masks: Masks = BTreeMap::new();
     let mut current = markdown.to_string();
 
@@ -67,9 +91,11 @@ fn mask_all(markdown: &str) -> (String, Masks) {
     masks.extend(citations);
     current = stripped;
 
-    let (stripped, quotes) = filters::mask_quoted_passages(&current);
-    masks.extend(quotes);
-    current = stripped;
+    if preserve_quotes {
+        let (stripped, quotes) = filters::mask_quoted_passages(&current);
+        masks.extend(quotes);
+        current = stripped;
+    }
 
     (current, masks)
 }
@@ -81,9 +107,13 @@ fn build_apply_prompt(
     chunk: &str,
     options: &ApplyOptions,
 ) -> Vec<Message> {
-    let system = resources::prompt("apply", "system")
-        .unwrap_or("You rewrite text to match an explicit style fingerprint while preserving meaning.");
-    let template = resources::prompt("apply", "user").unwrap_or("");
+    let system = resources::prompt("apply", "system").unwrap_or(
+        "You rewrite text to match an explicit style fingerprint while preserving meaning.",
+    );
+    let template = resources::prompt_group("apply")
+        .and_then(|group| group.get("user"))
+        .map(Value::to_string)
+        .unwrap_or_default();
     let fingerprint_text =
         serde_json::to_string_pretty(fingerprint).unwrap_or_else(|_| "{}".to_string());
     let measurements_text =
@@ -111,12 +141,12 @@ fn build_apply_prompt(
 }
 
 /// Extract `final_markdown` from a parsed rewrite response.
-fn extract_markdown(value: &Value, fallback: &str) -> String {
+fn extract_markdown(value: &Value) -> Result<String, String> {
     value
         .get("final_markdown")
         .and_then(Value::as_str)
         .map(|s| s.to_string())
-        .unwrap_or_else(|| fallback.to_string())
+        .ok_or_else(|| "LLM rewrite response is missing a string final_markdown field".to_string())
 }
 
 /// Split text into chunks that stay under the configured token budget.
@@ -126,7 +156,37 @@ fn chunk_text(text: &str, max_tokens: usize) -> Vec<String> {
     }
     let mut chunks: Vec<String> = Vec::new();
     let mut current = String::new();
+    let mut units = Vec::new();
     for paragraph in text::split_paragraphs(text) {
+        if text::estimate_tokens(&paragraph) <= max_tokens {
+            units.push(paragraph);
+        } else {
+            for sentence in text::split_sentences(&paragraph) {
+                if text::estimate_tokens(&sentence) <= max_tokens {
+                    units.push(sentence);
+                } else {
+                    let mut block = String::new();
+                    for word in sentence.split_whitespace() {
+                        let candidate = if block.is_empty() {
+                            word.to_owned()
+                        } else {
+                            format!("{block} {word}")
+                        };
+                        if !block.is_empty() && text::estimate_tokens(&candidate) > max_tokens {
+                            units.push(std::mem::take(&mut block));
+                            block = word.to_owned();
+                        } else {
+                            block = candidate;
+                        }
+                    }
+                    if !block.is_empty() {
+                        units.push(block);
+                    }
+                }
+            }
+        }
+    }
+    for paragraph in units {
         let candidate = if current.is_empty() {
             paragraph.clone()
         } else {
@@ -163,35 +223,87 @@ pub fn apply_fingerprint(
         return Err("fingerprint must be a JSON object".to_string());
     }
 
-    let (masked, masks) = mask_all(markdown);
-    let max_tokens = resources::tunable_u64(&[ "chunking", "max_input_tokens"], 5750) as usize;
-    let chunks = chunk_text(&masked, max_tokens.max(512));
+    let preserve_quotes = !options.fiction.unwrap_or_else(|| {
+        filters::detect_fiction(
+            markdown,
+            resources::tunable_u64(&["fiction_detection", "quote_span_min"], 6) as usize,
+            resources::tunable_f64(&["fiction_detection", "quoted_ratio_min"], 0.03),
+            resources::tunable_f64(&["fiction_detection", "quote_para_ratio_min"], 0.2),
+            resources::tunable_f64(&["fiction_detection", "quoted_ratio_force"], 0.08),
+        )
+    });
+    let (masked, masks) = mask_all(markdown, preserve_quotes);
+    let max_tokens = resources::tunable_u64(&["chunking", "max_input_tokens"], 5750) as usize;
+    let level = options
+        .perplexity
+        .as_deref()
+        .or_else(|| resources::tunable(&["perplexity_level"]).and_then(Value::as_str))
+        .unwrap_or("default");
+    let profile = resources::tunable(&["perplexity_profiles", level])
+        .ok_or_else(|| format!("unknown perplexity preset: {level}"))?;
+    let multiplier = profile["llm"]["temperature_multiplier"]
+        .as_f64()
+        .unwrap_or(1.0);
+    let min_chunks = profile["chunking"]["min_chunks_when_perturbing"]
+        .as_u64()
+        .unwrap_or(1) as usize;
+    let estimate = text::estimate_tokens(&masked);
+    let budget = if level == "default" {
+        max_tokens
+    } else {
+        max_tokens.min(estimate.div_ceil(min_chunks.max(1)).max(512))
+    };
+    let chunks = chunk_text(&masked, budget.max(512));
+    let roster = config.model_roster(&options.roster)?;
+    let indices = roster_indices(roster.len(), chunks.len(), options.roster_seed);
+    let summary_enabled = resources::tunable(&["chunking", "chunk_summary", "enabled"])
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let summary_words =
+        resources::tunable_u64(&["chunking", "chunk_summary", "summary_words"], 50) as usize;
+    let mut summary = String::new();
+    let mut model_trace = Vec::new();
+    let mut usage_trace = Vec::new();
 
     let retries = options
         .max_retries
-        .unwrap_or_else(|| resources::tunable_u64(&[ "style_retry", "max_retries"], 1) as u32);
+        .unwrap_or_else(|| resources::tunable_u64(&["style_retry", "max_retries"], 1) as u32);
 
     let mut rewritten = String::new();
     let mut deviations: Vec<Value> = Vec::new();
-    let mut last_score = 1.0_f64;
 
-    for chunk in &chunks {
+    for (index, chunk) in chunks.iter().enumerate() {
+        let config = &roster[indices[index]];
+        model_trace.push(config.model.clone());
         let measurements = compute_measurements(chunk);
         let mut attempt = 0u32;
         let mut best_text = chunk.clone();
         let mut best_score = -1.0_f64;
+        let mut best_deviations = Vec::new();
         loop {
-            let messages = build_apply_prompt(fingerprint, &measurements, chunk, options);
-            let completion = chat_completions(config, &messages, None)?;
-            let candidate = match parse_json_lenient(&completion.content) {
-                Some(value) => {
-                    if let Some(items) = value.get("deviations").and_then(Value::as_array) {
-                        deviations.extend(items.iter().cloned());
-                    }
-                    extract_markdown(&value, chunk)
-                }
-                None => completion.content.clone(),
-            };
+            let mut messages = build_apply_prompt(fingerprint, &measurements, chunk, options);
+            messages[1].content.push_str(&format!(
+                "\n\nVARIATION_PROFILE (meaning preservation takes precedence): {}",
+                profile
+            ));
+            if summary_enabled && !summary.is_empty() {
+                messages[1].content.push_str(&format!("\n\nPREVIOUS_CHUNK_CONTEXT (context only; do not repeat or add these facts to this chunk):\n{summary}"));
+            }
+            let completion = chat_completions(
+                config,
+                &messages,
+                Some(config.scaled_temperature(multiplier)),
+            )?;
+            if let Some(usage) = completion.usage {
+                usage_trace.push(usage);
+            }
+            let value = parse_json_lenient(&completion.content)
+                .ok_or_else(|| "LLM returned invalid rewrite JSON".to_string())?;
+            let candidate = extract_markdown(&value)?;
+            if candidate.trim().is_empty() && !chunk.trim().is_empty() {
+                return Err("LLM returned an empty rewrite for non-empty input".to_string());
+            }
+            validate_placeholders(chunk, &candidate, &masks)?;
             let score = compute_style_compliance(fingerprint, &candidate)
                 .get("score")
                 .and_then(Value::as_f64)
@@ -199,42 +311,54 @@ pub fn apply_fingerprint(
             if score > best_score {
                 best_score = score;
                 best_text = candidate;
+                best_deviations = value
+                    .get("deviations")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
             }
             attempt += 1;
-            if score >= resources::tunable_f64(&[ "style_retry", "threshold"], 0.59)
+            if score >= resources::tunable_f64(&["style_retry", "threshold"], 0.59)
                 || attempt > retries
             {
                 break;
             }
         }
-        last_score = best_score;
+        if summary_enabled {
+            summary = chunk
+                .split_whitespace()
+                .rev()
+                .take(summary_words)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        deviations.extend(best_deviations);
         rewritten.push_str(&best_text);
         rewritten.push_str("\n\n");
     }
 
-    let restored = filters::restore_placeholders(rewritten.trim_end(), &masks);
-
     let mandatory = load_mandatory(resources::tunables());
     let spelling_rules = SpellingRules::from_json(&resources::SPELLING_RULES);
-    let preserve_quotes = !filters::detect_fiction(
-        &restored,
-        resources::tunable_u64(&["fiction_detection", "quote_span_min"], 6) as usize,
-        resources::tunable_f64(&["fiction_detection", "quoted_ratio_min"], 0.03),
-        resources::tunable_f64(&["fiction_detection", "quote_para_ratio_min"], 0.2),
-        resources::tunable_f64(&["fiction_detection", "quoted_ratio_force"], 0.08),
-    );
     let processed = apply_mandatory_humanizer(
-        markdown,
-        &restored,
+        &masked,
+        rewritten.trim_end(),
         &mandatory,
         &spelling_rules,
         preserve_quotes,
     );
 
-    let compliance = compute_style_compliance(fingerprint, &processed.text);
+    validate_placeholders(&masked, &processed.text, &masks)?;
+    let final_markdown = filters::restore_placeholders(&processed.text, &masks);
+    let compliance = compute_style_compliance(fingerprint, &final_markdown);
     let probability = calibrated_style_match_probability(
-        last_score,
-        text::estimate_tokens(&processed.text) as u64,
+        compliance
+            .get("score")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
+        text::estimate_tokens(&final_markdown) as u64,
         0.75,
         0.12,
         250,
@@ -246,11 +370,104 @@ pub fn apply_fingerprint(
         .collect();
 
     Ok(json!({
-        "final_markdown": processed.text,
-        "deviations": deviations,
-        "postprocess_changes": changes,
-        "compliance": compliance,
-        "style_match_probability": probability,
-        "chunks": chunks.len()
-    }))
+       "final_markdown": final_markdown,
+              "deviations": deviations,
+              "postprocess_changes": changes,
+              "compliance": compliance,
+              "style_match_probability": probability,
+    "chunks": chunks.len(),
+    "perplexity": level,
+    "chunk_models": model_trace,
+    "llm_usage": usage_trace
+          }))
+}
+
+/// Reject dropped or duplicated protected content rather than silently losing it.
+fn validate_placeholders(source: &str, candidate: &str, masks: &Masks) -> Result<(), String> {
+    for key in masks.keys() {
+        let expected = source.matches(key.as_str()).count();
+        let actual = candidate.matches(key.as_str()).count();
+        if expected != actual {
+            return Err(format!(
+                "protected placeholder {key}: expected {expected}, received {actual}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_missing_or_duplicated_protected_content() {
+        let (masked, masks) = mask_all("A finding [1].", true);
+        assert!(validate_placeholders(&masked, &masked, &masks).is_ok());
+        assert!(validate_placeholders(&masked, "A finding.", &masks).is_err());
+        assert!(validate_placeholders(&masked, &format!("{masked} {masked}"), &masks).is_err());
+    }
+
+    #[test]
+    fn fiction_dialogue_remains_editable() {
+        let source = "She said, \"This is dialogue.\"";
+        let (fiction, _) = mask_all(source, false);
+        let (nonfiction, masks) = mask_all(source, true);
+        assert_eq!(fiction, source);
+        assert!(nonfiction.contains("[[QUOTE_0]]"));
+        assert_eq!(filters::restore_placeholders(&nonfiction, &masks), source);
+    }
+
+    #[test]
+    fn rewrite_requires_markdown_string() {
+        assert!(extract_markdown(&json!({})).is_err());
+        assert!(extract_markdown(&json!({"final_markdown": 42})).is_err());
+        assert_eq!(
+            extract_markdown(&json!({"final_markdown": "Valid text."})).unwrap(),
+            "Valid text."
+        );
+    }
+
+    #[test]
+    fn rewrite_prompt_includes_embedded_rules() {
+        let messages = build_apply_prompt(
+            &json!({}),
+            &json!({}),
+            "Sample text.",
+            &ApplyOptions::default(),
+        );
+        assert!(messages[1].content.contains("output_format"));
+        assert!(messages[1].content.contains("Preserve meaning strictly"));
+        assert!(messages[1].content.contains("Sample text."));
+    }
+}
+
+#[test]
+fn roster_cycles_are_reproducible() {
+    assert_eq!(roster_indices(3, 8, None), vec![0, 1, 2, 0, 1, 2, 0, 1]);
+    let a = roster_indices(3, 9, Some(42));
+    assert_eq!(a, roster_indices(3, 9, Some(42)));
+    for cycle in a.chunks(3) {
+        let mut sorted = cycle.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(sorted, vec![0, 1, 2]);
+    }
+    assert!(roster_indices(0, 1, None).is_empty());
+}
+
+#[test]
+fn splits_oversized_paragraph_without_losing_placeholders() {
+    let input = format!(
+        "{} [[FROZEN_BLOCK_0]] {}",
+        "word ".repeat(1000),
+        "word ".repeat(1000)
+    );
+    let chunks = chunk_text(&input, 128);
+    assert!(chunks.len() > 1);
+    assert!(chunks.iter().all(|c| text::estimate_tokens(c) <= 128));
+    assert_eq!(chunks.join(" ").matches("[[FROZEN_BLOCK_0]]").count(), 1);
+    assert_eq!(
+        input.split_whitespace().count(),
+        chunks.join(" ").split_whitespace().count()
+    );
 }

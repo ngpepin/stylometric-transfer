@@ -8,41 +8,31 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use std::collections::BTreeMap;
 
-static BASE64_IMAGE_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+").unwrap()
-});
+static BASE64_IMAGE_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+").unwrap());
 static BASE64_PLACEHOLDER_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\[\[BASE64_IMAGE(?:_\d+)?\]\]").unwrap());
 static BLOCKQUOTE_HTML_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?is)<blockquote[^>]*>.*?</blockquote>").unwrap());
 static BLOCKQUOTE_LINE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*>").unwrap());
-static FOOTNOTE_DEF_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^\s*\[\^[^\]]+\]:").unwrap());
-static INLINE_FOOTNOTE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\[\^[^\]]+\]").unwrap());
-static INLINE_NUMERIC_CITE_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"\[(?:\d+|[IVX]+)(?:\s*[-\u{2013},;]\s*(?:\d+|[IVX]+))*\]").unwrap()
-});
+static FOOTNOTE_DEF_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*\[\^[^\]]+\]:").unwrap());
+static INLINE_FOOTNOTE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\[\^[^\]]+\]").unwrap());
+static INLINE_NUMERIC_CITE_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\[(?:\d+|[IVX]+)(?:\s*[-\u{2013},;]\s*(?:\d+|[IVX]+))*\]").unwrap());
 static PAREN_GROUP_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\([^()]{1,80}\)").unwrap());
 static HTML_BLOCK_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?is)<[A-Za-z][^>]*>.*?</[A-Za-z][^>]*>").unwrap());
 static HTML_COMMENT_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?is)<!--.*?-->").unwrap());
-static HTML_TAG_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"<[A-Za-z/][^>]*>").unwrap());
-static HTML_ENTITY_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"&[A-Za-z0-9#]+;").unwrap());
-static INLINE_CODE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(``[^`\n]+``|`[^`\n]+`)").unwrap());
-static DISPLAY_MATH_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?s)\\\[.*?\\\]").unwrap());
+static HTML_TAG_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"<[A-Za-z/][^>]*>").unwrap());
+static HTML_ENTITY_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"&[A-Za-z0-9#]+;").unwrap());
+static INLINE_CODE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(``[^`\n]+``|`[^`\n]+`)").unwrap());
+static DISPLAY_MATH_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?s)\\\[.*?\\\]").unwrap());
 static INLINE_MATH_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?s)\\\(.*?\\\)").unwrap());
 static DOLLAR_DISPLAY_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?s)\$\$.*?\$\$").unwrap());
 static DOLLAR_INLINE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?s)\$[^$]*\$").unwrap());
-static LATEX_ENV_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?s)\\begin\{[^}]+\}.*?\\end\{[^}]+\}").unwrap()
-});
-static LATEX_CMD_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\\[A-Za-z]+(?:\{[^}]*\})?").unwrap());
+static LATEX_ENV_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?s)\\begin\{[^}]+\}.*?\\end\{[^}]+\}").unwrap());
+static LATEX_CMD_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\\[A-Za-z]+(?:\{[^}]*\})?").unwrap());
 static MULTI_NEWLINE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\n{3,}").unwrap());
 static DOUBLE_SPACE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"[ \t]{2,}").unwrap());
 static LINE_PAD_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r" *\n *").unwrap());
@@ -53,12 +43,9 @@ static SETEXT_H2_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*-+\s*$").unwrap
 static QUOTE_SPAN_RE: Lazy<Regex> = Lazy::new(|| Regex::new("(?s)\"([^\"]+)\"").unwrap());
 static QUOTE_SPAN_CURLY_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?s)\u{201c}([^\u{201d}]+)\u{201d}").unwrap());
-static CITATION_YEAR_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\b(19|20)\d{2}[a-z]?\b").unwrap());
-static ET_AL_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)\bet\s+al\.?\b").unwrap());
-static SEE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)\b(cf\.|see|see also)\b").unwrap());
+static CITATION_YEAR_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b(19|20)\d{2}[a-z]?\b").unwrap());
+static ET_AL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\bet\s+al\.?\b").unwrap());
+static SEE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\b(cf\.|see|see also)\b").unwrap());
 static AUTHOR_YEAR_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\b([A-Z][A-Za-z'\u{2019}.-]+)\s+(19|20)\d{2}[a-z]?\b").unwrap());
 
@@ -113,15 +100,6 @@ pub fn strip_base64_images(text: &str) -> (String, BTreeMap<String, String>) {
         })
         .into_owned();
     (replaced, map)
-}
-
-/// Normalize line endings and common typographic artifacts.
-pub fn normalize_text(s: &str) -> String {
-    let mut out = s.replace("\r\n", "\n").replace('\r', "\n");
-    out = out.replace('\u{fb01}', "fi").replace('\u{fb02}', "fl");
-    out = out.replace('\u{2019}', "'").replace('\u{2018}', "'");
-    out = out.replace('\u{201c}', "\"").replace('\u{201d}', "\"");
-    out
 }
 
 /// Normalize a heading for loose matching (case/punctuation insensitive).
@@ -231,9 +209,7 @@ pub fn strip_non_voice_sections(text: &str) -> String {
         }
         if FOOTNOTE_DEF_RE.is_match(line) {
             i += 1;
-            while i < lines.len()
-                && (lines[i].starts_with("    ") || lines[i].starts_with('\t'))
-            {
+            while i < lines.len() && (lines[i].starts_with("    ") || lines[i].starts_with('\t')) {
                 i += 1;
             }
             continue;
@@ -327,8 +303,18 @@ pub fn is_parenthetical_citation(inner: &str) -> bool {
     if let Some(caps) = AUTHOR_YEAR_RE.captures(inner) {
         let word = caps[1].to_lowercase();
         let months = [
-            "january", "february", "march", "april", "may", "june", "july", "august",
-            "september", "october", "november", "december",
+            "january",
+            "february",
+            "march",
+            "april",
+            "may",
+            "june",
+            "july",
+            "august",
+            "september",
+            "october",
+            "november",
+            "december",
         ];
         if !months.contains(&word.as_str()) {
             return true;
@@ -468,9 +454,7 @@ pub fn mask_non_voice_blocks(markdown: &str) -> (String, BTreeMap<String, String
         if FOOTNOTE_DEF_RE.is_match(line) {
             let start = i;
             i += 1;
-            while i < lines.len()
-                && (lines[i].starts_with("    ") || lines[i].starts_with('\t'))
-            {
+            while i < lines.len() && (lines[i].starts_with("    ") || lines[i].starts_with('\t')) {
                 i += 1;
             }
             let block = lines[start..i].join("\n");
@@ -487,9 +471,7 @@ pub fn mask_non_voice_blocks(markdown: &str) -> (String, BTreeMap<String, String
 pub fn mask_inline_citations(text: &str) -> (String, BTreeMap<String, String>) {
     let mut mapping: BTreeMap<String, String> = BTreeMap::new();
     let mut counter = 0usize;
-    let mut make = |matched: &str,
-                    counter: &mut usize,
-                    mapping: &mut BTreeMap<String, String>| {
+    let make = |matched: &str, counter: &mut usize, mapping: &mut BTreeMap<String, String>| {
         let placeholder = format!("[[CITATION_{}]]", *counter);
         *counter += 1;
         mapping.insert(placeholder.clone(), matched.to_string());
@@ -554,7 +536,9 @@ pub fn restore_placeholders(text: &str, mapping: &BTreeMap<String, String>) -> S
         return text.to_string();
     }
     let mut out = text.to_string();
-    for (placeholder, original) in mapping {
+    // Reverse the masking order: quotes can contain citation tokens, and
+    // frozen blocks can contain image tokens from an earlier masking pass.
+    for (placeholder, original) in mapping.iter().rev() {
         if out.contains(placeholder.as_str()) {
             out = out.replace(placeholder.as_str(), original);
         }
@@ -562,3 +546,16 @@ pub fn restore_placeholders(text: &str, mapping: &BTreeMap<String, String>) -> S
     out
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restores_nested_image_and_block_placeholders() {
+        let source = "> ![image](data:image/png;base64,YWJj)";
+        let (masked, mut mapping) = strip_base64_images(source);
+        let (masked, blocks) = mask_non_voice_blocks(&masked);
+        mapping.extend(blocks);
+        assert_eq!(restore_placeholders(&masked, &mapping), source);
+    }
+}

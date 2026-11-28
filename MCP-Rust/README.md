@@ -78,10 +78,14 @@ compliance score to stderr.
 
 ## MCP server
 
-JSON-RPC 2.0, protocol revision `2024-11-05`, server name `stylometric-mcp`.
+JSON-RPC 2.0, server name `stylometric-mcp`. Initialization recognizes protocol
+revisions `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25` for the
+implemented tool interface. This is not a claim of full transport conformance
+with every revision. The default remains `2024-11-05`.
 
 - **stdio** - newline-delimited JSON-RPC on stdin/stdout (`serve` / `stdio`).
-  Notifications (`notifications/*`, or any request without `id`) get no response.
+ Valid notifications (requests without `id`) get no response. Malformed
+ requests receive JSON-RPC errors.
 - **HTTP** - minimal HTTP/1.1 listener (`http --bind`, default `127.0.0.1:8765`).
   Local convenience only: no auth, no TLS.
 
@@ -167,13 +171,21 @@ GUIDs are validated (alphanumeric, `-`, `_`, max 64 chars) to prevent path escap
 - **Not yet ported:** prompt chunking and merge for large fingerprints, rolling
   chunk summaries, perplexity presets, roster/model rotation,
   `general-guidelines.md` LLM parsing, rare-word and entity-blacklist filtering.
-- No unit tests yet; validation is CLI and JSON-RPC smoke testing.
+- Rust regression tests cover measurement determinism, repetition counting,
+ prompt construction, rewrite response validation, protected placeholders,
+ fiction dialogue handling, and JSON-RPC dispatch. Run `cargo test --offline --locked`.
+- Missing or duplicated protected placeholders and malformed rewrite responses
+ fail explicitly rather than silently returning incomplete content.
+- Native OpenClaw and Hermes client integration remains to be verified. Stdio
+ is the recommended transport; the minimal HTTP listener is not a complete
+ Streamable HTTP implementation.
 - End-to-end LLM runs need a valid `api_key`.
 
 ---
 
 ## Documentation
 
+- [`WALKTHROUGH.md`](WALKTHROUGH.md) - step-by-step Hermes Agent setup, fingerprint creation, rewriting, scoring, and troubleshooting
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) - layers, data flow, module map
 - [`AGENTS.md`](AGENTS.md) - guidance for automated agents working on this crate
 - [`BENCHMARKS.md`](BENCHMARKS.md) - measured Rust vs Python performance

@@ -10,11 +10,21 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
 static WORD_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"[A-Za-z][A-Za-z']+").unwrap());
-static INLINE_CODE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(``[^`\n]+``|`[^`\n]+`)").unwrap());
 
 /// Locales that distinguish noun/verb forms (practice vs practise).
 pub const NOUN_VERB_LOCALES: &[&str] = &["canadian", "british", "australian"];
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    #[test]
+    fn normalizes_us_baseline() {
+        let rules = SpellingRules::from_json(&crate::resources::SPELLING_RULES);
+        assert_eq!(normalize_text_spelling("colour", &rules), "color");
+        assert_eq!(normalize_text_spelling("Colour", &rules), "Color");
+        assert_eq!(normalize_text_spelling("ordinary", &rules), "ordinary");
+    }
+}
 
 fn is_upper_word(w: &str) -> bool {
     w.chars().any(|c| c.is_alphabetic())
@@ -29,9 +39,7 @@ fn is_lower_word(w: &str) -> bool {
 fn is_cap_word(w: &str) -> bool {
     let mut it = w.chars();
     match it.next() {
-        Some(f) if f.is_uppercase() => {
-            it.all(|c| !c.is_alphabetic() || c.is_lowercase())
-        }
+        Some(f) if f.is_uppercase() => it.all(|c| !c.is_alphabetic() || c.is_lowercase()),
         _ => false,
     }
 }
@@ -220,8 +228,7 @@ impl SpellingRules {
                 if let Some(variants) = entry.get("variants").and_then(Value::as_object) {
                     for value in variants.values() {
                         if let Some(s) = value.as_str() {
-                            out.direct_variants
-                                .push((s.to_lowercase(), entry.clone()));
+                            out.direct_variants.push((s.to_lowercase(), entry.clone()));
                         }
                     }
                 }
@@ -376,9 +383,29 @@ fn probable_verb(prev: &str, next: &str) -> bool {
     let p = prev.to_lowercase();
     let n = next.to_lowercase();
     const AUX: &[&str] = &[
-        "to", "can", "could", "may", "might", "must", "shall", "should", "will", "would", "do",
-        "does", "did", "don't", "doesn't", "didn't", "cannot", "can't", "won't", "shalln't",
-        "shouldn't", "wouldn't", "couldn't",
+        "to",
+        "can",
+        "could",
+        "may",
+        "might",
+        "must",
+        "shall",
+        "should",
+        "will",
+        "would",
+        "do",
+        "does",
+        "did",
+        "don't",
+        "doesn't",
+        "didn't",
+        "cannot",
+        "can't",
+        "won't",
+        "shalln't",
+        "shouldn't",
+        "wouldn't",
+        "couldn't",
     ];
     AUX.contains(&p.as_str()) || matches!(n.as_str(), "to" | "me" | "him" | "her" | "them" | "it")
 }
@@ -452,7 +479,11 @@ fn should_skip_spelling(
     if is_mixed_case(word) {
         return true;
     }
-    if word.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
+    if word
+        .chars()
+        .next()
+        .map(|c| c.is_uppercase())
+        .unwrap_or(false)
         && !is_sentence_start(text, start)
     {
         let lower = word.to_lowercase();
@@ -469,10 +500,7 @@ fn should_skip_spelling(
         ' '
     };
     let next_ch = text[end..].chars().next().unwrap_or(' ');
-    prev_ch.is_alphanumeric()
-        || prev_ch == '_'
-        || next_ch.is_alphanumeric()
-        || next_ch == '_'
+    prev_ch.is_alphanumeric() || prev_ch == '_' || next_ch.is_alphanumeric() || next_ch == '_'
 }
 
 /// Noun/verb disambiguation for `practice`/`practise` and `license`/`licence`.
@@ -595,11 +623,23 @@ pub fn enforce_local_spelling(text: &str, locale: &str, rules: &SpellingRules) -
     for (idx, (start, end, word)) in matches.iter().enumerate() {
         out.push_str(&text[last..*start]);
         last = *end;
-        if should_skip_spelling(text, *start, *end, word, &direct_map, &suffix_map, &context_tokens) {
+        if should_skip_spelling(
+            text,
+            *start,
+            *end,
+            word,
+            &direct_map,
+            &suffix_map,
+            &context_tokens,
+        ) {
             out.push_str(word);
             continue;
         }
-        let prev_word = if idx > 0 { tokens[idx - 1].as_str() } else { "" };
+        let prev_word = if idx > 0 {
+            tokens[idx - 1].as_str()
+        } else {
+            ""
+        };
         let next_word = tokens.get(idx + 1).map(|s| s.as_str()).unwrap_or("");
         let updated = noun_verb_override(word, prev_word, next_word, locale, noun_verb_locale)
             .or_else(|| {
@@ -626,4 +666,3 @@ pub fn enforce_local_spelling(text: &str, locale: &str, rules: &SpellingRules) -
     out.push_str(&text[last..]);
     (out, replacements)
 }
-

@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 /// MCP protocol revision implemented by this server.
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
+const SUPPORTED_PROTOCOLS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 /// Server name reported during `initialize`.
 pub const SERVER_NAME: &str = "stylometric-mcp";
 
@@ -88,84 +89,87 @@ fn person_from(value: Option<String>) -> Option<PersonOverride> {
 /// Tool catalogue returned by `tools/list`.
 pub fn tool_definitions() -> Value {
     json!({"tools": [
-        {
-            "name": "fingerprint",
-            "description": "Build an explicit, interpretable JSON style fingerprint from a corpus.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "documents": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {"title": {"type": "string"}, "text": {"type": "string"}},
-                            "required": ["text"]
-                        }
-                    },
-                    "text": {"type": "string"},
-                    "title": {"type": "string"},
-                    "profile_id": {"type": "string"},
-                    "author_name": {"type": "string"},
-                    "fiction": {"type": "boolean"},
-                    "excerpt_words": {"type": "integer", "minimum": 200},
-                    "store": {"type": "boolean"},
-                    "allow_scaffold": {"type": "boolean"}
-                }
-            }
-        },
-        {
-            "name": "apply",
-            "description": "Rewrite Markdown to match a fingerprint while preserving meaning.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "markdown": {"type": "string"},
-                    "fingerprint": {"type": "object"},
-                    "guid": {"type": "string"},
-                    "fiction": {"type": "boolean"},
-                    "person": {"type": "string", "enum": ["first", "second", "third"]},
-                    "author_name": {"type": "string"},
-                    "max_retries": {"type": "integer", "minimum": 0}
-                },
-                "required": ["markdown"]
-            }
-        },
-        {
-            "name": "rate",
-            "description": "Score how well a text matches a fingerprint (compliance plus calibrated probability).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "text": {"type": "string"},
-                    "fingerprint": {"type": "object"},
-                    "guid": {"type": "string"}
-                },
-                "required": ["text"]
-            }
-        },
-        {
-            "name": "similarity",
-            "description": "Compare two fingerprints using interpretable component metrics.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "fingerprint_a": {"type": "object"},
-                    "fingerprint_b": {"type": "object"},
-                    "guid_a": {"type": "string"},
-                    "guid_b": {"type": "string"}
-                }
-            }
-        },
-        {
-            "name": "get_fingerprint",
-            "description": "Fetch a stored fingerprint by GUID.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"guid": {"type": "string"}},
-                "required": ["guid"]
-            }
-        }
-    ]})
+           {
+               "name": "fingerprint",
+               "description": "Build an explicit, interpretable JSON style fingerprint from a corpus.",
+               "inputSchema": {
+                   "type": "object",
+                   "properties": {
+                       "documents": {
+                           "type": "array",
+                           "items": {
+                               "type": "object",
+                               "properties": {"title": {"type": "string"}, "text": {"type": "string"}},
+                               "required": ["text"]
+                           }
+                       },
+                       "text": {"type": "string"},
+                       "title": {"type": "string"},
+                       "profile_id": {"type": "string"},
+                       "author_name": {"type": "string"},
+                       "fiction": {"type": "boolean"},
+                       "excerpt_words": {"type": "integer", "minimum": 200},
+                       "store": {"type": "boolean"},
+                       "allow_scaffold": {"type": "boolean"}
+                   }
+               }
+           },
+           {
+               "name": "apply",
+               "description": "Rewrite Markdown to match a fingerprint while preserving meaning.",
+               "inputSchema": {
+                   "type": "object",
+                   "properties": {
+                       "markdown": {"type": "string"},
+                       "fingerprint": {"type": "object"},
+                       "guid": {"type": "string"},
+                       "fiction": {"type": "boolean"},
+                       "person": {"type": "string", "enum": ["first", "second", "third"]},
+                       "author_name": {"type": "string"},
+                       "max_retries": {"type": "integer", "minimum": 0}
+    ,"perplexity": {"type": "string", "enum": ["default", "low", "medium", "high", "extreme"]},
+    "roster": {"type": "array", "items": {"type": "string"}},
+    "roster_seed": {"type": "integer", "minimum": 0}
+                   },
+                   "required": ["markdown"]
+               }
+           },
+           {
+               "name": "rate",
+               "description": "Score how well a text matches a fingerprint (compliance plus calibrated probability).",
+               "inputSchema": {
+                   "type": "object",
+                   "properties": {
+                       "text": {"type": "string"},
+                       "fingerprint": {"type": "object"},
+                       "guid": {"type": "string"}
+                   },
+                   "required": ["text"]
+               }
+           },
+           {
+               "name": "similarity",
+               "description": "Compare two fingerprints using interpretable component metrics.",
+               "inputSchema": {
+                   "type": "object",
+                   "properties": {
+                       "fingerprint_a": {"type": "object"},
+                       "fingerprint_b": {"type": "object"},
+                       "guid_a": {"type": "string"},
+                       "guid_b": {"type": "string"}
+                   }
+               }
+           },
+           {
+               "name": "get_fingerprint",
+               "description": "Fetch a stored fingerprint by GUID.",
+               "inputSchema": {
+                   "type": "object",
+                   "properties": {"guid": {"type": "string"}},
+                   "required": ["guid"]
+               }
+           }
+       ]})
 }
 
 /// Execute one MCP tool call.
@@ -209,7 +213,25 @@ pub fn call_tool(name: &str, args: &Value, config: &LlmConfig) -> Result<Value, 
                 fiction: arg_bool(args, "fiction"),
                 person: person_from(arg_str(args, "person")),
                 author_name: arg_str(args, "author_name"),
-                max_retries: args.get("max_retries").and_then(Value::as_u64).map(|v| v as u32),
+                max_retries: args
+                    .get("max_retries")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u32),
+                perplexity: arg_str(args, "perplexity"),
+                roster: match args.get("roster") {
+                    None => Vec::new(),
+                    Some(value) => value
+                        .as_array()
+                        .ok_or("roster must be an array")?
+                        .iter()
+                        .map(|v| {
+                            v.as_str()
+                                .map(str::to_owned)
+                                .ok_or("roster entries must be model strings")
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                },
+                roster_seed: args.get("roster_seed").and_then(Value::as_u64),
             };
             apply_fingerprint(&fingerprint, &markdown, config, &options)
         }
@@ -217,7 +239,10 @@ pub fn call_tool(name: &str, args: &Value, config: &LlmConfig) -> Result<Value, 
             let input = arg_str(args, "text").ok_or("`text` is required")?;
             let fingerprint = fingerprint_from(args)?;
             let compliance = compute_style_compliance(&fingerprint, &input);
-            let score = compliance.get("score").and_then(Value::as_f64).unwrap_or(0.0);
+            let score = compliance
+                .get("score")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
             let probability = calibrated_style_match_probability(
                 score,
                 text::estimate_tokens(&input) as u64,
@@ -234,14 +259,16 @@ pub fn call_tool(name: &str, args: &Value, config: &LlmConfig) -> Result<Value, 
             let a = match args.get("fingerprint_a") {
                 Some(value) => value.clone(),
                 None => {
-                    let guid = arg_str(args, "guid_a").ok_or("provide `fingerprint_a` or `guid_a`")?;
+                    let guid =
+                        arg_str(args, "guid_a").ok_or("provide `fingerprint_a` or `guid_a`")?;
                     store::load(&resolve_store_dir(), &guid)?
                 }
             };
             let b = match args.get("fingerprint_b") {
                 Some(value) => value.clone(),
                 None => {
-                    let guid = arg_str(args, "guid_b").ok_or("provide `fingerprint_b` or `guid_b`")?;
+                    let guid =
+                        arg_str(args, "guid_b").ok_or("provide `fingerprint_b` or `guid_b`")?;
                     store::load(&resolve_store_dir(), &guid)?
                 }
             };
@@ -261,31 +288,59 @@ fn error_response(id: &Value, code: i64, message: &str) -> Value {
 
 /// Handle one JSON-RPC request. Returns `None` for notifications.
 pub fn handle_request(request: &Value, config: &LlmConfig) -> Option<Value> {
-    let method = request.get("method").and_then(Value::as_str).unwrap_or("");
+    let method = request.get("method").and_then(Value::as_str);
     let id = request.get("id").cloned();
-    if id.is_none() || method.starts_with("notifications/") {
+    if !request.is_object()
+        || request.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || method.is_none()
+        || id
+            .as_ref()
+            .is_some_and(|v| !v.is_string() && !v.is_number() && !v.is_null())
+    {
+        return Some(error_response(&Value::Null, -32600, "invalid request"));
+    }
+    let method = method.unwrap();
+    if id.is_none() {
         return None;
     }
     let id = id.unwrap();
-    let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+    let empty = json!({});
+    let params = request.get("params").unwrap_or(&empty);
+    if !params.is_object() {
+        return Some(error_response(&id, -32602, "params must be an object"));
+    }
 
     let outcome: Result<Value, (i64, String)> = match method {
         "initialize" => Ok(json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "serverInfo": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
-            "capabilities": {"tools": {"listChanged": false}}
-        })),
+        "protocolVersion": params.get("protocolVersion").and_then(Value::as_str)
+        .filter(|version| SUPPORTED_PROTOCOLS.contains(version)).unwrap_or(PROTOCOL_VERSION),
+                   "serverInfo": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
+                   "capabilities": {"tools": {"listChanged": false}}
+               })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(tool_definitions()),
         "tools/call" => {
-            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            match call_tool(name, &arguments, config) {
+            let Some(name) = params
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return Some(error_response(&id, -32602, "tool name is required"));
+            };
+            let arguments = params.get("arguments").unwrap_or(&empty);
+            if !arguments.is_object() {
+                return Some(error_response(
+                    &id,
+                    -32602,
+                    "tool arguments must be an object",
+                ));
+            }
+            match call_tool(name, arguments, config) {
                 Ok(value) => Ok(json!({
-                    "content": [{"type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default()}],
-                    "structuredContent": value,
-                    "isError": false
-                })),
+                "content": [{"type": "text", "text": value.to_string()}],
+                                   "structuredContent": value,
+                                   "isError": false
+                               })),
                 Err(message) => Ok(json!({
                     "content": [{"type": "text", "text": message}],
                     "isError": true
@@ -299,6 +354,43 @@ pub fn handle_request(request: &Value, config: &LlmConfig) -> Option<Value> {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err((code, message)) => error_response(&id, code, &message),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initialize_negotiates_supported_revision() {
+        let cfg = LlmConfig::default();
+        for version in SUPPORTED_PROTOCOLS {
+            let req = json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":version}});
+            assert_eq!(
+                handle_request(&req, &cfg).unwrap()["result"]["protocolVersion"],
+                *version
+            );
+        }
+    }
+
+    #[test]
+    fn protocol_errors_and_notifications() {
+        let cfg = LlmConfig::default();
+        assert_eq!(
+            handle_request(&json!([]), &cfg).unwrap()["error"]["code"],
+            -32600
+        );
+        assert_eq!(handle_request(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rate","arguments":[]}}), &cfg).unwrap()["error"]["code"], -32602);
+        assert!(handle_request(
+            &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            &cfg
+        )
+        .is_none());
+        assert_eq!(
+            handle_request(&json!({"jsonrpc":"2.0","id":"a","method":"missing"}), &cfg).unwrap()
+                ["error"]["code"],
+            -32601
+        );
+    }
 }
 
 /// Serve newline-delimited JSON-RPC over stdin/stdout until EOF.
