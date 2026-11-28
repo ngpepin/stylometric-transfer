@@ -54,7 +54,6 @@ fn contains_entity(s: &str) -> bool {
 }
 
 fn lexical_signals(source: &str, tokens: &[String], stop: &BTreeSet<&str>) -> (Value, Value) {
-    use sha2::{Digest, Sha256};
     let mut counts = HashMap::<&str, usize>::new();
     let mut caps = HashMap::<String, usize>::new();
     for t in tokens {
@@ -73,7 +72,6 @@ fn lexical_signals(source: &str, tokens: &[String], stop: &BTreeSet<&str>) -> (V
             || stop.contains(word)
             || !word.bytes().all(|b| b.is_ascii_alphabetic())
             || ROMAN_RE.is_match(word)
-            || contains_entity(word)
         {
             continue;
         }
@@ -88,10 +86,16 @@ fn lexical_signals(source: &str, tokens: &[String], stop: &BTreeSet<&str>) -> (V
         let glued =
             word.len() >= 12 && word.chars().take_while(|c| !"aeiouy".contains(*c)).count() >= 5;
         let cap_ratio = *caps.get(word).unwrap_or(&0) as f64 / count as f64;
-        if repeated || glued || cap_ratio >= 0.6 {
+        if repeated || glued {
             continue;
         }
-        candidates.push((word, count, cap_ratio, Sha256::digest(word.as_bytes())));
+        let hash = md5::compute(word.as_bytes());
+        candidates.push((
+            word,
+            count,
+            cap_ratio,
+            u32::from_be_bytes(hash.0[..4].try_into().unwrap()),
+        ));
     }
     candidates.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)).then(a.3.cmp(&b.3)));
     let mut buckets = std::collections::BTreeMap::<u8, std::collections::VecDeque<_>>::new();
@@ -134,7 +138,6 @@ fn lexical_signals(source: &str, tokens: &[String], stop: &BTreeSet<&str>) -> (V
                 && !stop.contains(word.as_str())
                 && !counts.contains_key(word.as_str())
                 && word.bytes().all(|b| b.is_ascii_alphabetic())
-                && !contains_entity(word)
         })
         .take(
             crate::resources::tunable_u64(&["lexical_avoidance", "rare_words_limit"], 100) as usize,
@@ -865,5 +868,22 @@ mod tests {
         assert_eq!(first, compute_measurements(input));
         assert_eq!(first["totals"]["total_sentences_est"], 3);
         assert_eq!(first["totals"]["total_paragraphs_est"], 2);
+    }
+}
+
+#[cfg(test)]
+mod lexical_regression {
+    use super::*;
+    #[test]
+    fn filters_named_entities_and_roman_numerals() {
+        assert!(contains_entity("New York"));
+        assert!(!contains_entity("quizzical"));
+        let result =
+            compute_measurements("A quizzical observer noticed xxiii and chairmanchairman.");
+        let words = result["lexical_signals"]["rare_words"].as_array().unwrap();
+        assert!(words.iter().any(|v| v["word"] == "quizzical"));
+        assert!(!words
+            .iter()
+            .any(|v| v["word"] == "xxiii" || v["word"] == "chairmanchairman"));
     }
 }

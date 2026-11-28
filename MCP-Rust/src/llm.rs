@@ -17,6 +17,7 @@ pub struct LlmConfig {
     pub backoff_base_seconds: f64,
     pub backoff_max_seconds: f64,
     pub extra_headers: Vec<(String, String)>,
+    pub providers: Vec<LlmConfig>,
 }
 
 impl Default for LlmConfig {
@@ -33,6 +34,7 @@ impl Default for LlmConfig {
             backoff_base_seconds: 2.0,
             backoff_max_seconds: 20.0,
             extra_headers: Vec::new(),
+            providers: Vec::new(),
         }
     }
 }
@@ -41,7 +43,17 @@ impl LlmConfig {
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
         let raw = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read config {}: {e}", path.display()))?;
-        Self::parse(&raw).map_err(|e| format!("invalid config JSON {}: {e}", path.display()))
+        let mut config = Self::parse(&raw)
+            .map_err(|e| format!("invalid config JSON {}: {e}", path.display()))?;
+        let data: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        if let Some(file) = data.get("roster_file").and_then(Value::as_str) {
+            let roster_path = path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join(file);
+            config.providers = config.load_roster(&roster_path)?;
+        }
+        Ok(config)
     }
 
     /// Parse configuration from a JSON string (same shape as `config.llm.json`).
@@ -107,6 +119,9 @@ impl LlmConfig {
     /// remain under the server operator's control.
     pub fn model_roster(&self, models: &[String]) -> Result<Vec<Self>, String> {
         if models.is_empty() {
+            if !self.providers.is_empty() {
+                return Ok(self.providers.clone());
+            }
             return Ok(vec![self.clone()]);
         }
         models
@@ -115,11 +130,70 @@ impl LlmConfig {
                 if model.trim().is_empty() {
                     return Err("roster model must not be empty".into());
                 }
+                if let Some(provider) = self.providers.iter().find(|p| p.model == *model) {
+                    return Ok(provider.clone());
+                }
                 let mut config = self.clone();
                 config.model = model.clone();
                 Ok(config)
             })
             .collect()
+    }
+
+    /// Operator-owned roster; never accept endpoint credentials through MCP arguments.
+    pub fn load_roster(&self, path: &std::path::Path) -> Result<Vec<Self>, String> {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read roster {}: {e}", path.display()))?;
+        let value: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let entries = value
+            .as_array()
+            .or_else(|| value.get("roster").and_then(Value::as_array))
+            .ok_or("roster must be an array")?;
+        let mut result = Vec::new();
+        for entry in entries {
+            let mut data = json!({"api_key":self.api_key,"base_url":self.base_url,"model":self.model,"max_tokens":self.max_tokens,"max_prompt_tokens":self.max_prompt_tokens,"temperature":self.temperature,"timeout_seconds":self.timeout_seconds,"max_retries":self.max_retries,"backoff_base_seconds":self.backoff_base_seconds,"backoff_max_seconds":self.backoff_max_seconds,"extra_headers":self.extra_headers.iter().cloned().collect::<std::collections::BTreeMap<_,_>>()});
+            if let Some(model) = entry.as_str() {
+                data["model"] = json!(model);
+            } else if let Some(overrides) = entry.as_object() {
+                for (key, value) in overrides {
+                    if key == "extra_headers" {
+                        if let Some(headers) = value.as_object() {
+                            for (name, header) in headers {
+                                data[key][name] = header.clone();
+                            }
+                        }
+                    } else {
+                        data[key] = value.clone();
+                    }
+                }
+            } else {
+                continue;
+            }
+            for key in [
+                "max_tokens",
+                "max_prompt_tokens",
+                "timeout_seconds",
+                "max_retries",
+            ] {
+                if data[key].as_u64().is_none() {
+                    return Err(format!("invalid roster numeric field: {key}"));
+                }
+            }
+            for key in ["temperature", "backoff_base_seconds", "backoff_max_seconds"] {
+                if data[key].as_f64().is_none() {
+                    return Err(format!("invalid roster numeric field: {key}"));
+                }
+            }
+            let config = Self::parse(&data.to_string())?;
+            if config.model.trim().is_empty() {
+                return Err("empty roster model".into());
+            }
+            result.push(config);
+        }
+        if result.is_empty() {
+            return Err("roster contains no valid entries".into());
+        }
+        Ok(result)
     }
 }
 

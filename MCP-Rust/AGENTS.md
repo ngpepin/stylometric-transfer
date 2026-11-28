@@ -127,29 +127,19 @@ names in `scoring.rs` must match measurement keys in `measurements.rs`.
   expect the same shapes. Renaming a key silently degrades scoring.
 - `validators.weights` is often absent from LLM output; unweighted averaging is
   the intended graceful path, not a bug.
-- Two embedded lists (`config.common_words.txt`, `config.entity_blacklist.txt`)
-  are compiled in but not yet consumed; they are annotated `#[allow(dead_code)]`.
+- Embedded common-word and entity-blacklist resources are consumed by lexical measurements.
 
 ---
 
 ## 7. Known gaps / next steps
 
-1. Port prompt chunking and fingerprint merge for large corpora.
-2. Port rare-word and entity-blacklist filtering into `measurements.rs`.
-3. Port rolling chunk summaries, perplexity presets, and roster rotation.
-4. Expand the Rust regression suite, particularly scoring, postprocessing,
- spelling, mocked LLM integration, and native MCP client interoperability.
-5. Consider a `validate` subcommand that checks a fingerprint against the
-   semantics of `style_fingerprint_schema.json` (not embedded yet).
-6. Clear the remaining dead-code warnings by wiring helpers up or deleting them.
+Implementation status (November 27, 2026):
 
----
+1. Implemented token-budgeted fingerprint synthesis and sequential merging. Large-corpus mocked merge coverage and live-model validation remain outstanding.
+2. Implemented rare-word inventories, common absent-word signals, US spelling normalization and entity filtering. Exact Python lexical ranking parity remains outstanding (SHA-256 ordering and capitalization filtering differ).
+3. Implemented extractive rolling context, perplexity preset prompt guidance and temperature scaling, oversized paragraph splitting, and seeded model roster rotation. Full Python variance-controller behavior and per-provider roster configuration remain outstanding.
+4. Expanded Rust regression coverage to 20 passing tests, including mocked HTTP rewriting. Hermes-installed MCP SDK initialization, tool discovery and rate execution passed; OpenClaw 2026.6.1 discovered all five tools using an isolated temporary configuration. Full agent-driven and live LLM workflows remain unverified.
+5. Implemented validate CLI using the embedded schema and mandatory author/copyright controls.
+6. Removed remaining compiler dead-code warnings.
 
-## 8. Non-goals
-
-- Impersonating living authors. `controls.do_not_imitate_living_author` and
-  `controls.copyright_sensitive` must stay `true`.
-- Production HTTP hardening (auth, TLS, rate limiting).
-- Batch or bulk modes; they are not designed yet.
-
-
+See BENCHMARKS.md for reproducible baseline and expanded-build results.
