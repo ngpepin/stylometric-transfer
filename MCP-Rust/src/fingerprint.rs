@@ -201,7 +201,12 @@ pub fn build_fingerprint(
         .join("\n\n");
     let fiction = is_fiction(&corpus, options.fiction);
     let mut measurements = corpus_measurements(documents, fiction);
-    rank_lexical_candidates(&mut measurements, config)?;
+    if let Err(error) = rank_lexical_candidates(&mut measurements, config) {
+        if !options.allow_scaffold {
+            return Err(error);
+        }
+        eprintln!("warning: lexical validation failed ({error}); using deterministic candidates");
+    }
 
     let per_doc = (options.excerpt_words.max(200) / documents.len().max(1)).max(1);
     let mut parts: Vec<String> = Vec::new();
