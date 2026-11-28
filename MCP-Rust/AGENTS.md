@@ -131,15 +131,15 @@ names in `scoring.rs` must match measurement keys in `measurements.rs`.
 
 ---
 
-## 7. Known gaps / next steps
+## 7. Implementation and verification status
 
-Implementation status (November 27, 2026):
+Updated November 27, 2026.
 
-1. Implemented token-budgeted fingerprint synthesis and sequential merging. Large-corpus mocked merge coverage and live-model validation remain outstanding.
-2. Implemented rare-word inventories, common absent-word signals, US spelling normalization and entity filtering. Exact Python lexical ranking parity remains outstanding (SHA-256 ordering and capitalization filtering differ).
-3. Implemented extractive rolling context, perplexity preset prompt guidance and temperature scaling, oversized paragraph splitting, and seeded model roster rotation. Full Python variance-controller behavior and per-provider roster configuration remain outstanding.
-4. Expanded Rust regression coverage to 20 passing tests, including mocked HTTP rewriting. Hermes-installed MCP SDK initialization, tool discovery and rate execution passed; OpenClaw 2026.6.1 discovered all five tools using an isolated temporary configuration. Full agent-driven and live LLM workflows remain unverified.
-5. Implemented validate CLI using the embedded schema and mandatory author/copyright controls.
-6. Removed remaining compiler dead-code warnings.
+- Token-budgeted synthesis and sequential merge: mocked regression verifies all 6,000 excerpt markers arrive in order, with one fewer merge than synthesis calls.
+- Lexical ranking: Python-compatible MD5 ordering, capitalization ranking, spelling consolidation, absent-word inventory, and LLM validation. A Python-generated reference fixture passes; broader corpus equivalence is not established.
+- Variance controller: rolling-window baseline, per-chunk quantile overlays, feedback, variance-aware chunk budgets, bounded micro-edits, and explicit seed override. CPython random-sequence fixture passes. Full controller equivalence across diverse corpora is not established.
+- Provider roster: operator-owned roster_file supports per-provider URLs, credentials, headers and model settings. Configuration inheritance and selection tests pass; real multi-provider routing remains unverified.
+- Tests: 25 offline Rust tests pass; one opt-in live workflow test. Local Qwen live fingerprint/rewrite regression passed in 467.82 seconds with a 1,200-second per-request timeout, including connectivity, fingerprint synthesis, citation preservation and compliance scoring. Three live schema errors remain: missing corpus size, non-string document path and non-array validator checks. Earlier direct lexical validation requests exhausted 512 and 2048 output tokens in reasoning without returning content; independent lexical validation remains unverified.
+- Previous Hermes SDK and OpenClaw tool discovery checks passed. Full agent-driven workflow remains unverified.
 
-See BENCHMARKS.md for reproducible baseline and expanded-build results.
+See BENCHMARKS.md for historical performance results; the latest changes have not been benchmarked.

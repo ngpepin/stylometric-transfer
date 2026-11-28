@@ -6,6 +6,10 @@
 
 Unlike model fine-tuning or opaque embedding-based approaches, the fingerprint is a versionable artifact containing measurable style characteristics, targets, lexical preferences, rhetorical templates and rewrite constraints. It can be inspected, revised, reused and compared across documents.
 
+![Example stylometric fingerprint visualization](./media/fingerprint-example.png)
+
+*An example fingerprint (output from `show_fingerprint.py`).*
+
 ## Choose an implementation
 
 | | Python implementation (repository root) | Rust implementation (`MCP-Rust/`) |
@@ -70,15 +74,6 @@ Key points:
 - Attribution required: Redistribution or use of substantial portions of this project must include clear credit and preserve the license/notice requirements described in `LICENSE.md`.
 
 For commercial use, contact the author to discuss potential participation and/or licensing.
-
----
-
-<p align="center">
-  <img src="media/fingerprint-example.png" width="800">
-  <br/>
-  <em>An example fingerprint (output from show_fingerprint.py)</em>
-</p>
-
 
 ---
 ## Table of Contents

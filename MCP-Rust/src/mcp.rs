@@ -89,87 +89,88 @@ fn person_from(value: Option<String>) -> Option<PersonOverride> {
 /// Tool catalogue returned by `tools/list`.
 pub fn tool_definitions() -> Value {
     json!({"tools": [
-           {
-               "name": "fingerprint",
-               "description": "Build an explicit, interpretable JSON style fingerprint from a corpus.",
-               "inputSchema": {
-                   "type": "object",
-                   "properties": {
-                       "documents": {
-                           "type": "array",
-                           "items": {
-                               "type": "object",
-                               "properties": {"title": {"type": "string"}, "text": {"type": "string"}},
-                               "required": ["text"]
-                           }
-                       },
-                       "text": {"type": "string"},
-                       "title": {"type": "string"},
-                       "profile_id": {"type": "string"},
-                       "author_name": {"type": "string"},
-                       "fiction": {"type": "boolean"},
-                       "excerpt_words": {"type": "integer", "minimum": 200},
-                       "store": {"type": "boolean"},
-                       "allow_scaffold": {"type": "boolean"}
-                   }
-               }
-           },
-           {
-               "name": "apply",
-               "description": "Rewrite Markdown to match a fingerprint while preserving meaning.",
-               "inputSchema": {
-                   "type": "object",
-                   "properties": {
-                       "markdown": {"type": "string"},
-                       "fingerprint": {"type": "object"},
-                       "guid": {"type": "string"},
-                       "fiction": {"type": "boolean"},
-                       "person": {"type": "string", "enum": ["first", "second", "third"]},
-                       "author_name": {"type": "string"},
-                       "max_retries": {"type": "integer", "minimum": 0}
-    ,"perplexity": {"type": "string", "enum": ["default", "low", "medium", "high", "extreme"]},
-    "roster": {"type": "array", "items": {"type": "string"}},
-    "roster_seed": {"type": "integer", "minimum": 0}
-                   },
-                   "required": ["markdown"]
-               }
-           },
-           {
-               "name": "rate",
-               "description": "Score how well a text matches a fingerprint (compliance plus calibrated probability).",
-               "inputSchema": {
-                   "type": "object",
-                   "properties": {
-                       "text": {"type": "string"},
-                       "fingerprint": {"type": "object"},
-                       "guid": {"type": "string"}
-                   },
-                   "required": ["text"]
-               }
-           },
-           {
-               "name": "similarity",
-               "description": "Compare two fingerprints using interpretable component metrics.",
-               "inputSchema": {
-                   "type": "object",
-                   "properties": {
-                       "fingerprint_a": {"type": "object"},
-                       "fingerprint_b": {"type": "object"},
-                       "guid_a": {"type": "string"},
-                       "guid_b": {"type": "string"}
-                   }
-               }
-           },
-           {
-               "name": "get_fingerprint",
-               "description": "Fetch a stored fingerprint by GUID.",
-               "inputSchema": {
-                   "type": "object",
-                   "properties": {"guid": {"type": "string"}},
-                   "required": ["guid"]
-               }
-           }
-       ]})
+              {
+                  "name": "fingerprint",
+                  "description": "Build an explicit, interpretable JSON style fingerprint from a corpus.",
+                  "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                          "documents": {
+                              "type": "array",
+                              "items": {
+                                  "type": "object",
+                                  "properties": {"title": {"type": "string"}, "text": {"type": "string"}},
+                                  "required": ["text"]
+                              }
+                          },
+                          "text": {"type": "string"},
+                          "title": {"type": "string"},
+                          "profile_id": {"type": "string"},
+                          "author_name": {"type": "string"},
+                          "fiction": {"type": "boolean"},
+                          "excerpt_words": {"type": "integer", "minimum": 200},
+                          "store": {"type": "boolean"},
+                          "allow_scaffold": {"type": "boolean"}
+                      }
+                  }
+              },
+              {
+                  "name": "apply",
+                  "description": "Rewrite Markdown to match a fingerprint while preserving meaning.",
+                  "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                          "markdown": {"type": "string"},
+                          "fingerprint": {"type": "object"},
+                          "guid": {"type": "string"},
+                          "fiction": {"type": "boolean"},
+                          "person": {"type": "string", "enum": ["first", "second", "third"]},
+                          "author_name": {"type": "string"},
+                          "max_retries": {"type": "integer", "minimum": 0}
+       ,"perplexity": {"type": "string", "enum": ["default", "low", "medium", "high", "extreme"]},
+       "roster": {"type": "array", "items": {"type": "string"}},
+    "roster_seed": {"type": "integer", "minimum": 0},
+    "variance_seed": {"type": "integer", "minimum": 0}
+                      },
+                      "required": ["markdown"]
+                  }
+              },
+              {
+                  "name": "rate",
+                  "description": "Score how well a text matches a fingerprint (compliance plus calibrated probability).",
+                  "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                          "text": {"type": "string"},
+                          "fingerprint": {"type": "object"},
+                          "guid": {"type": "string"}
+                      },
+                      "required": ["text"]
+                  }
+              },
+              {
+                  "name": "similarity",
+                  "description": "Compare two fingerprints using interpretable component metrics.",
+                  "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                          "fingerprint_a": {"type": "object"},
+                          "fingerprint_b": {"type": "object"},
+                          "guid_a": {"type": "string"},
+                          "guid_b": {"type": "string"}
+                      }
+                  }
+              },
+              {
+                  "name": "get_fingerprint",
+                  "description": "Fetch a stored fingerprint by GUID.",
+                  "inputSchema": {
+                      "type": "object",
+                      "properties": {"guid": {"type": "string"}},
+                      "required": ["guid"]
+                  }
+              }
+          ]})
 }
 
 /// Execute one MCP tool call.
@@ -232,6 +233,7 @@ pub fn call_tool(name: &str, args: &Value, config: &LlmConfig) -> Result<Value, 
                         .collect::<Result<Vec<_>, _>>()?,
                 },
                 roster_seed: args.get("roster_seed").and_then(Value::as_u64),
+                variance_seed: args.get("variance_seed").and_then(Value::as_u64),
             };
             apply_fingerprint(&fingerprint, &markdown, config, &options)
         }

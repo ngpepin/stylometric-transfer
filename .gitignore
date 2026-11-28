@@ -27,3 +27,8 @@ config.llm_Deepseek.json
 /.loupe/
 /.work/
 *.lock
+excluded
+
+# Local Markdown Explorer metadata
+.mdexplore-*
+DESCRIPTION.md

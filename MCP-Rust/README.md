@@ -139,8 +139,8 @@ jitter up to `max_retries`; other 4xx fail immediately so auth errors are visibl
 | `config.tunables.json` | 6,925 | thresholds, chunking, retry budgets, humanizer policy |
 | `config.local_spelling_rules.json` | 34,269 | deterministic locale spelling |
 | `config.avoid.txt` | 140 | global hard-avoid list |
-| `config.common_words.txt` | 63,025 | embedded for parity; not yet consumed |
-| `config.entity_blacklist.txt` | 192,738 | embedded for parity; not yet consumed |
+| `config.common_words.txt` | 63,025 | consumed by lexical measurements |
+| `config.entity_blacklist.txt` | 192,738 | consumed by lexical measurements |
 | `config.llm.json` | 238 | default LLM connection config |
 
 All six data files are byte-identical to their Python originals (md5-verified).
@@ -164,22 +164,11 @@ GUIDs are validated (alphanumeric, `-`, `_`, max 64 chars) to prevent path escap
 
 ## Status and limitations
 
-- Deterministic measurement, compliance scoring, similarity, spelling, and
-  humanizer post-processing are ported and exercised.
-- Chunked rewrite with a per-chunk compliance retry loop is implemented
-  (paragraph-boundary chunking).
-- **Not yet ported:** prompt chunking and merge for large fingerprints, rolling
-  chunk summaries, perplexity presets, roster/model rotation,
-  `general-guidelines.md` LLM parsing, rare-word and entity-blacklist filtering.
-- Rust regression tests cover measurement determinism, repetition counting,
- prompt construction, rewrite response validation, protected placeholders,
- fiction dialogue handling, and JSON-RPC dispatch. Run `cargo test --offline --locked`.
-- Missing or duplicated protected placeholders and malformed rewrite responses
- fail explicitly rather than silently returning incomplete content.
-- Native OpenClaw and Hermes client integration remains to be verified. Stdio
- is the recommended transport; the minimal HTTP listener is not a complete
- Streamable HTTP implementation.
-- End-to-end LLM runs need a valid `api_key`.
+Rust implements deterministic measurements, scoring, spelling, post-processing, token-budgeted fingerprint synthesis and merging, lexical filtering, chunked rewriting, rolling context, variance overlays and feedback, and multi-provider roster selection.
+
+Run `cargo test --offline` for regression tests. To run the opt-in live test, set `LLM_SMOKE_CONFIG` to your connection configuration and run `cargo test --offline live_llm_workflow -- --ignored --nocapture`. The live test uses the configured timeout or 1,200 seconds, whichever is greater, unless overridden by `LLM_SMOKE_TIMEOUT_SECONDS`. A reachable endpoint and sufficient inference time are required. The local Qwen3.5 9B regression passed in 467.82 seconds, including synthesis and rewriting, but reported three fingerprint schema validation errors. Strict live schema conformance remains outstanding.
+
+Stdio is the recommended MCP transport. The minimal HTTP listener is not a complete Streamable HTTP implementation. See AGENTS.md section 7 for tested behavior and remaining verification gaps.
 
 ---
 
@@ -199,7 +188,11 @@ PolyForm Noncommercial 1.0.0 (matches the parent project).
 
 - `validate --fingerprint FILE`: validate against the embedded fingerprint schema and required safeguards; returns JSON and a nonzero exit code on invalid input.
 - `apply --perplexity LEVEL`: select default, low, medium, high or extreme variation guidance.
-- `apply --roster-model MODEL --roster-model MODEL`: rotate model IDs using the configured endpoint. Optional `--roster-seed N` shuffles each roster cycle reproducibly. MCP apply accepts `perplexity`, `roster` and `roster_seed`.
+- `apply --roster-model MODEL --roster-model MODEL`: rotate model IDs using configured providers, or the base endpoint for unlisted models. Optional `--roster-seed N` shuffles each roster cycle reproducibly. MCP apply accepts `perplexity`, `roster` and `roster_seed`.
 - Rolling context uses an extractive tail of the preceding input chunk, not an unverified generated summary.
 
-The Rust implementation does not yet reproduce every Python variance-controller or lexical-ranking heuristic. See AGENTS.md section 7 for verification status and remaining limitations.
+- `apply --variance-seed N` (MCP `variance_seed`): override the deterministic controller seed; zero requests a fresh seed.
+- Add `roster_file` to the operator-owned LLM connection JSON to load a roster relative to that file. The roster is an array of model strings or objects, optionally wrapped in a `roster` property. Objects can override `model`, `base_url`, `api_key`, `extra_headers`, token budgets, timeout, temperature and retry settings. Unspecified fields inherit the base configuration; explicitly set credentials for different providers.
+- Optional `think` boolean is forwarded to compatible LLM endpoints. Providers may ignore it.
+
+Full Python equivalence and live end-to-end validation have not yet been demonstrated. See AGENTS.md section 7.

@@ -74,3 +74,217 @@ fn scaffold_is_schema_valid() {
     let errors = crate::validate::validate(&result);
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+#[test]
+fn python_rare_word_reference() {
+    let m=crate::measurements::compute_measurements("Quizzical observers notice colour, color, amber, azure, ardent, zealous, placid, patient, xxiii and chairmanchairman. London watches. Placid gardens flourish.");
+    let rare = m["lexical_signals"]["rare_words"].as_array().unwrap();
+    assert_eq!(
+        rare.iter()
+            .map(|v| v["word"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec![
+            "color",
+            "watches",
+            "zealous",
+            "ardent",
+            "amber",
+            "flourish",
+            "observers",
+            "patient",
+            "azure",
+            "gardens",
+            "notice",
+            "placid",
+            "quizzical",
+            "london"
+        ]
+    );
+    assert_eq!(rare[0]["count"], 2);
+    let absent = m["lexical_avoidance"]["rare_words"].as_array().unwrap();
+    assert_eq!(
+        absent
+            .iter()
+            .take(5)
+            .map(|v| v["word"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["have", "not", "from", "all", "his"]
+    );
+}
+
+#[test]
+fn mocked_multibatch_merge() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let (mut synth, mut merges) = (0, 0);
+        let mut seen = Vec::new();
+        loop {
+            let (mut stream, _) = match listener.accept() {
+                Ok(s) => s,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() > deadline {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                Err(e) => panic!("{e}"),
+            };
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse::<usize>().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let req: Value = serde_json::from_slice(&body).unwrap();
+            let prompt = req["messages"][1]["content"].as_str().unwrap();
+            let output = if let Ok(merge) = serde_json::from_str::<Value>(prompt) {
+                merges += 1;
+                assert_eq!(merge["measurements"], json!({"fixture":true}));
+                assert!(merge["fingerprint_a"].get("measurements").is_none());
+                assert!(merge["fingerprint_b"].get("measurements").is_none());
+                json!({"merged":merges})
+            } else {
+                synth += 1;
+                let excerpt = prompt
+                    .split("EXCERPTS:\n")
+                    .nth(1)
+                    .unwrap()
+                    .split("\n\nSCHEMA_HINT:")
+                    .next()
+                    .unwrap();
+                seen.extend(excerpt.split_whitespace().map(str::to_owned));
+                json!({"partial":synth,"measurements":{"wrong":true}})
+            };
+            let body = json!({"choices":[{"message":{"content":output.to_string()}}]}).to_string();
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            if seen.len() == 6000 && merges + 1 == synth {
+                break;
+            }
+        }
+        (synth, merges, seen)
+    });
+    let config = llm::LlmConfig {
+        base_url: format!("{}{}{}", "http:", "//", address),
+        max_prompt_tokens: 4000,
+        max_retries: 0,
+        timeout_seconds: 5,
+        ..Default::default()
+    };
+    let words: Vec<_> = (0..6000).map(|i| format!("word{i:05}")).collect();
+    let result = fingerprint::synthesize_batches(
+        &Default::default(),
+        &[],
+        &json!({"fixture":true}),
+        &[words.join(" ")],
+        false,
+        &config,
+    )
+    .unwrap();
+    let (synth, merges, seen) = server.join().unwrap();
+    assert!(synth > 1);
+    assert_eq!(merges, synth - 1);
+    assert_eq!(seen, words);
+    assert_eq!(result["merged"], merges);
+}
+
+#[test]
+fn provider_roster_inherits_and_overrides() {
+    let path = std::env::temp_dir().join(format!("roster-{}.json", uuid::Uuid::new_v4()));
+    std::fs::write(&path,json!({"roster":["model-a",{"model":"model-b","base_url":"provider-b","api_key":"fixture-key","max_tokens":123,"extra_headers":{"X-Test":"override"}}]}).to_string()).unwrap();
+    let mut base = llm::LlmConfig {
+        extra_headers: vec![
+            ("X-Test".into(), "base".into()),
+            ("X-Other".into(), "keep".into()),
+        ],
+        ..Default::default()
+    };
+    base.providers = base.load_roster(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let entries = base.model_roster(&[]).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].base_url, base.base_url);
+    assert_eq!(entries[1].base_url, "provider-b");
+    assert_eq!(entries[1].api_key, "fixture-key");
+    assert_eq!(entries[1].max_tokens, 123);
+    assert!(entries[1]
+        .extra_headers
+        .contains(&("X-Other".into(), "keep".into())));
+    assert!(entries[1]
+        .extra_headers
+        .contains(&("X-Test".into(), "override".into())));
+    assert_eq!(
+        base.model_roster(&["model-b".into()]).unwrap()[0].base_url,
+        "provider-b"
+    );
+}
+
+#[test]
+#[ignore = "requires configured live LLM endpoint"]
+fn live_llm_workflow() {
+    let path = std::env::var("LLM_SMOKE_CONFIG").expect("LLM_SMOKE_CONFIG required");
+    let mut cfg = llm::LlmConfig::load(std::path::Path::new(&path)).unwrap();
+    cfg.max_retries = 0;
+    cfg.timeout_seconds = std::env::var("LLM_SMOKE_TIMEOUT_SECONDS")
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .expect("LLM_SMOKE_TIMEOUT_SECONDS must be a positive integer")
+        })
+        .unwrap_or_else(|_| cfg.timeout_seconds.max(1200));
+    assert!(cfg.timeout_seconds > 0);
+    println!("Live LLM request timeout: {} seconds", cfg.timeout_seconds);
+    cfg.think = Some(false);
+    let completion = llm::chat_completions(
+        &cfg,
+        &[llm::Message::user("Reply with OK only.")],
+        Some(0.0),
+    )
+    .unwrap();
+    assert!(!completion.content.trim().is_empty());
+    println!("Live transport passed");
+    let docs=[fingerprint::Document{title:"Synthetic observations".into(),text:"Rain fell overnight. By morning the garden was wet, but the paths were clear. We counted three birds near the fence. The air was cool; the sky was bright. Later, the clouds returned and the wind stirred the leaves.".into()}];
+    let fp = fingerprint::build_fingerprint(
+        &docs,
+        &fingerprint::FingerprintOptions {
+            fiction: Some(false),
+            ..Default::default()
+        },
+        &cfg,
+    )
+    .unwrap();
+    assert!(fp["measurements"].is_object());
+    assert!(fp["targets"].is_object());
+    println!("Live fingerprint synthesis passed");
+    let result = apply::apply_fingerprint(
+        &fp,
+        "The garden received rain overnight. Three birds were observed near the fence [1].",
+        &cfg,
+        &apply::ApplyOptions {
+            max_retries: Some(0),
+            fiction: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(result["final_markdown"].as_str().unwrap().contains("[1]"));
+    assert!(result["compliance"]["score"].is_number());
+    println!(
+        "Live fingerprint and rewrite succeeded; schema errors: {:?}",
+        crate::validate::validate(&fp)
+    );
+}

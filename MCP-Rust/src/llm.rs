@@ -18,6 +18,7 @@ pub struct LlmConfig {
     pub backoff_max_seconds: f64,
     pub extra_headers: Vec<(String, String)>,
     pub providers: Vec<LlmConfig>,
+    pub think: Option<bool>,
 }
 
 impl Default for LlmConfig {
@@ -35,6 +36,7 @@ impl Default for LlmConfig {
             backoff_max_seconds: 20.0,
             extra_headers: Vec::new(),
             providers: Vec::new(),
+            think: None,
         }
     }
 }
@@ -61,6 +63,7 @@ impl LlmConfig {
         let data: Value =
             serde_json::from_str(raw).map_err(|e| format!("invalid config JSON: {e}"))?;
         let mut cfg = LlmConfig::default();
+        cfg.think = data.get("think").and_then(Value::as_bool);
         if let Some(v) = data.get("api_key").and_then(Value::as_str) {
             cfg.api_key = v.to_string();
         }
@@ -151,7 +154,7 @@ impl LlmConfig {
             .ok_or("roster must be an array")?;
         let mut result = Vec::new();
         for entry in entries {
-            let mut data = json!({"api_key":self.api_key,"base_url":self.base_url,"model":self.model,"max_tokens":self.max_tokens,"max_prompt_tokens":self.max_prompt_tokens,"temperature":self.temperature,"timeout_seconds":self.timeout_seconds,"max_retries":self.max_retries,"backoff_base_seconds":self.backoff_base_seconds,"backoff_max_seconds":self.backoff_max_seconds,"extra_headers":self.extra_headers.iter().cloned().collect::<std::collections::BTreeMap<_,_>>()});
+            let mut data = json!({"api_key":self.api_key,"base_url":self.base_url,"model":self.model,"max_tokens":self.max_tokens,"max_prompt_tokens":self.max_prompt_tokens,"temperature":self.temperature,"timeout_seconds":self.timeout_seconds,"max_retries":self.max_retries,"backoff_base_seconds":self.backoff_base_seconds,"backoff_max_seconds":self.backoff_max_seconds,"think":self.think,"extra_headers":self.extra_headers.iter().cloned().collect::<std::collections::BTreeMap<_,_>>()});
             if let Some(model) = entry.as_str() {
                 data["model"] = json!(model);
             } else if let Some(overrides) = entry.as_object() {
@@ -244,12 +247,15 @@ pub fn chat_completions(
     temperature: Option<f64>,
 ) -> Result<Completion, String> {
     let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
-    let payload = json!({
+    let mut payload = json!({
         "model": cfg.model,
         "messages": messages.iter().map(|m| m.to_json()).collect::<Vec<_>>(),
         "max_tokens": cfg.max_tokens,
         "temperature": temperature.unwrap_or(cfg.temperature),
     });
+    if let Some(think) = cfg.think {
+        payload["think"] = json!(think);
+    }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(cfg.timeout_seconds)))
         .http_status_as_error(false)
