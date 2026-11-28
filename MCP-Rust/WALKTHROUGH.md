@@ -32,7 +32,31 @@ hermes mcp --help
 
 Hermes' standard installation includes MCP support. See the official Hermes documentation linked at the end if Hermes is not installed or was installed without the MCP dependency.
 
-Build and test the server:
+### Recommended installation and health check
+
+Use the supplied [install-update.sh](install-update.sh) script to build the release executable and verify the server. The script requires Cargo, `curl`, `jq` and standard Linux shell utilities.
+
+```bash
+cd /workspace/Projects/stylometric-transfer/MCP-Rust
+./install-update.sh
+```
+
+The script rebuilds only when necessary, tries an offline Cargo build first, and starts a temporary local HTTP server on `127.0.0.1:8791`. It verifies MCP initialization, ping, tool discovery and an LLM-free rating call, then stops the server it started. An already-running compatible server is left untouched. The executable remains at `target/release/stylometric-mcp`.
+
+Useful options:
+
+```bash
+./install-update.sh --help
+./install-update.sh --offline
+./install-update.sh --force
+./install-update.sh --port 8792
+```
+
+Use `--config` with an absolute configuration path if needed. The `--keep-running` option is available for HTTP deployments, but is unnecessary for Hermes: Hermes launches its own stdio subprocess. The HTTP health check does not validate live LLM synthesis or rewriting.
+
+### Manual build and regression tests
+
+To run the Rust regression suite and build manually:
 
 ```bash
 cd /workspace/Projects/stylometric-transfer/MCP-Rust
@@ -458,16 +482,21 @@ Check Hermes' logs for subprocess stderr and MCP exceptions. Redact credentials,
 
 To temporarily disable the connection, add `enabled: false` inside the `stylometric` entry in Hermes' configuration, then reload MCP.
 
-To update the server:
+After updating the checkout, run the regression tests and use [install-update.sh](install-update.sh) to rebuild and health-check the server:
 
 ```bash
 cd /workspace/Projects/stylometric-transfer/MCP-Rust
 cargo test --offline --locked
-cargo build --release --offline --locked
+./install-update.sh --config "$HOME/.config/stylometric-mcp/config.llm.json"
+```
+
+Use `--force` if you need to rebuild regardless of source changes. The script does not restart existing Hermes subprocesses or replace a running HTTP process. Use `/reload-mcp` or restart Hermes so it launches the updated executable, then verify the connection:
+
+```bash
 hermes mcp test stylometric
 ```
 
-Then use `/reload-mcp` or restart Hermes. Keep the same configuration and store paths so existing GUIDs remain available.
+Keep the same configuration and store paths so existing GUIDs remain available.
 
 To remove the registration entirely:
 

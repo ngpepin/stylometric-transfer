@@ -321,7 +321,8 @@ pub(crate) fn synthesize_batches(
         if message_tokens(messages) > budget {
             return Err("Fingerprint synthesis or merge exceeds max_prompt_tokens".into());
         }
-        let completion = chat_completions(config, messages, None)?;
+        let completion = chat_completions(config, messages, None)
+            .map_err(|e| format!("fingerprint synthesis or merge: {e}"))?;
         parse_json_lenient(&completion.content)
             .filter(Value::is_object)
             .ok_or_else(|| "LLM returned invalid fingerprint JSON object".into())
@@ -379,7 +380,8 @@ fn rank_lexical_candidates(measurements: &mut Value, config: &LlmConfig) -> Resu
     if message_tokens(&messages) > config.max_prompt_tokens as usize {
         return Err("Lexical validation exceeds prompt budget".into());
     }
-    let response = chat_completions(config, &messages, None)?;
+    let response = chat_completions(config, &messages, None)
+        .map_err(|e| format!("lexical validation: {e}"))?;
     let result = parse_json_lenient(&response.content).ok_or("Invalid lexical validation JSON")?;
     if let Some(ranked) = result["ranked_rare_words"].as_array() {
         if let Some(items) = measurements["lexical_signals"]["rare_words"].as_array_mut() {

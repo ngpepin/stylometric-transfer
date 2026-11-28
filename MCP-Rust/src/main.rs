@@ -172,6 +172,7 @@ fn run_apply(args: &[String], config: &llm::LlmConfig) -> Result<(), String> {
     let mut perplexity = None;
     let mut roster = Vec::new();
     let mut roster_seed = None;
+    let mut variance_seed = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -187,6 +188,13 @@ fn run_apply(args: &[String], config: &llm::LlmConfig) -> Result<(), String> {
             "--3rd-person" => person = Some(apply::PersonOverride::Third),
             "--perplexity" => perplexity = Some(next_value(args, &mut index)?),
             "--roster-model" => roster.push(next_value(args, &mut index)?),
+            "--variance-seed" => {
+                variance_seed = Some(
+                    next_value(args, &mut index)?
+                        .parse::<u64>()
+                        .map_err(|_| "invalid variance seed")?,
+                )
+            }
             "--roster-seed" => {
                 roster_seed = Some(
                     next_value(args, &mut index)?
@@ -212,6 +220,7 @@ fn run_apply(args: &[String], config: &llm::LlmConfig) -> Result<(), String> {
         perplexity,
         roster,
         roster_seed,
+        variance_seed,
     };
     let result = apply::apply_fingerprint(&fingerprint, &markdown, config, &options)?;
     let rendered = result

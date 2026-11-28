@@ -51,6 +51,8 @@ pub struct ApplyOptions {
     pub roster: Vec<String>,
     /// Seeded shuffle of each full roster cycle, or round robin when absent.
     pub roster_seed: Option<u64>,
+    /// Override the controller and micro-variation seed; zero selects a fresh run seed.
+    pub variance_seed: Option<u64>,
 }
 
 fn roster_indices(size: usize, count: usize, seed: Option<u64>) -> Vec<usize> {
@@ -251,6 +253,13 @@ pub fn apply_fingerprint(
     let tunables = resources::tunables();
     let controller = &tunables["humanization_controller"];
     let variance = &tunables["humanizer_variance"];
+    let variance_seed = options.variance_seed.map(|seed| {
+        if seed == 0 {
+            rand::random::<u64>()
+        } else {
+            seed
+        }
+    });
     let factor = crate::variance::factor(fingerprint, &tunables["chunking"]["variance_aware"]);
     let budget = ((max_tokens as f64 * factor) as usize).max(200);
     let perturbing = controller["enabled"].as_bool() == Some(true)
@@ -287,7 +296,7 @@ pub fn apply_fingerprint(
             controller,
             &profile["humanization_controller"],
             index + 1,
-            None,
+            variance_seed,
         );
         let mut feedback = Value::Null;
         let mut attempt = 0u32;
@@ -330,8 +339,8 @@ pub fn apply_fingerprint(
             validate_placeholders(chunk, &candidate, &masks)?;
             let mut variance_ops = Vec::new();
             if variance["enabled"].as_bool() == Some(true) {
-                let seed = variance["seed"]
-                    .as_u64()
+                let seed = variance_seed
+                    .or_else(|| variance["seed"].as_u64())
                     .unwrap_or(0)
                     .wrapping_add(index as u64 + 1);
                 let rate = profile["humanizer_variance"]["max_ops_per_1000w"]
