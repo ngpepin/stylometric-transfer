@@ -505,3 +505,32 @@ pub fn perturb(input: &str, seed: u64, rate: f64, allowed: &Value) -> (String, V
     }
     (output, ops)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn python_random_reference() {
+        let mut r = PythonRandom::new(42);
+        assert_eq!(
+            (0..12).map(|_| r.below(3)).collect::<Vec<_>>(),
+            vec![2, 0, 0, 2, 1, 0, 0, 0, 2, 0, 2, 2]
+        );
+    }
+    #[test]
+    fn overlay_and_feedback() {
+        let fp = json!({"measurements":{"humanization_baseline":{"enabled":true,"metrics":{"sentence_length_mean":{"p25":10,"p50":20,"p75":30}}}}});
+        let conf = json!({"enabled":true,"seed":42,"allowed_metrics":["sentence_length_mean"]});
+        let (copy, o) = overlay(&fp, &conf, &json!({}), 0, None);
+        assert_eq!(o["metrics"]["sentence_length_mean"]["quantile"], 0.75);
+        assert_eq!(
+            copy["targets"]["sentence"]["length_words_mean"]["target"],
+            json!([25.5, 34.5])
+        );
+        assert!(copy["measurements"].get("humanization_baseline").is_none());
+        assert_eq!(
+            feedback(&o, "Short sentence.", &conf)["deltas"][0]["direction"],
+            "increase"
+        );
+    }
+}
