@@ -10,27 +10,49 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 
-static WORD_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"[A-Za-z][A-Za-z']*").unwrap());
-static ATX_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^(\s{0,3}#{1,8})\s+(.*)$").unwrap());
-static ATX_TEXT_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^\s{0,3}#{1,8}\s+(.+?)\s*$").unwrap());
+static WORD_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"[A-Za-z][A-Za-z']*").unwrap());
+static ATX_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\s{0,3}#{1,8})\s+(.*)$").unwrap());
+static ATX_TEXT_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s{0,3}#{1,8}\s+(.+?)\s*$").unwrap());
 static LINK_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\[([^\]]+)\]\([^)]+\)").unwrap());
 static MARKUP_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"[`*_~]").unwrap());
 static DIGIT_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\d").unwrap());
 static PAREN_QUAL_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^(?s)(.+?)\s*\(([^()]+)\)\s*$").unwrap());
-static COMMA_QUAL_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^(?s)(.+?),\s+([^,]+)$").unwrap());
+static COMMA_QUAL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(?s)(.+?),\s+([^,]+)$").unwrap());
 static LEADING_WS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\s*)").unwrap());
 
 pub const HEADING_QUALIFIER_PREFIXES: &[&str] = &[
-    "why", "how", "what", "when", "where", "defined", "definition", "quick", "brief",
-    "overview", "context", "rationale", "motivation", "intuition", "notes", "note",
-    "summary", "takeaway", "key", "guide", "guidance", "in practice", "in theory",
-    "in brief", "in short", "quick fix", "quick fixes", "example", "examples",
-    "case study", "case studies",
+    "why",
+    "how",
+    "what",
+    "when",
+    "where",
+    "defined",
+    "definition",
+    "quick",
+    "brief",
+    "overview",
+    "context",
+    "rationale",
+    "motivation",
+    "intuition",
+    "notes",
+    "note",
+    "summary",
+    "takeaway",
+    "key",
+    "guide",
+    "guidance",
+    "in practice",
+    "in theory",
+    "in brief",
+    "in short",
+    "quick fix",
+    "quick fixes",
+    "example",
+    "examples",
+    "case study",
+    "case studies",
 ];
 pub const HEADING_QUALIFIER_MAX_WORDS: usize = 10;
 pub const HEADING_QUALIFIER_MIN_WORDS: usize = 2;
@@ -62,7 +84,11 @@ pub fn looks_like_heading_qualifier(text: &str) -> bool {
     {
         return true;
     }
-    stripped.chars().next().map(|c| c.is_lowercase()).unwrap_or(false)
+    stripped
+        .chars()
+        .next()
+        .map(|c| c.is_lowercase())
+        .unwrap_or(false)
 }
 
 /// Remove a trailing parenthetical/comma qualifier when it looks editorial.
@@ -74,14 +100,18 @@ pub fn strip_heading_qualifier(heading_text: &str) -> String {
     if let Some(caps) = PAREN_QUAL_RE.captures(base_text) {
         let base = caps[1].trim();
         let qual = caps[2].trim();
-        if looks_like_heading_qualifier(qual) && heading_word_count(base) >= HEADING_QUALIFIER_MIN_WORDS {
+        if looks_like_heading_qualifier(qual)
+            && heading_word_count(base) >= HEADING_QUALIFIER_MIN_WORDS
+        {
             return base.to_string();
         }
     }
     if let Some(caps) = COMMA_QUAL_RE.captures(base_text) {
         let base = caps[1].trim();
         let qual = caps[2].trim();
-        if looks_like_heading_qualifier(qual) && heading_word_count(base) >= HEADING_QUALIFIER_MIN_WORDS {
+        if looks_like_heading_qualifier(qual)
+            && heading_word_count(base) >= HEADING_QUALIFIER_MIN_WORDS
+        {
             return base.to_string();
         }
     }
@@ -173,7 +203,9 @@ fn is_lower_word(w: &str) -> bool {
 fn is_cap_word(w: &str) -> bool {
     let mut chars = w.chars();
     match chars.next() {
-        Some(first) if first.is_uppercase() => chars.all(|c| !c.is_alphabetic() || c.is_lowercase()),
+        Some(first) if first.is_uppercase() => {
+            chars.all(|c| !c.is_alphabetic() || c.is_lowercase())
+        }
         _ => false,
     }
 }
@@ -262,8 +294,8 @@ pub fn apply_heading_case_style(
 }
 
 const TITLE_SMALL_WORDS: &[&str] = &[
-    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "nor", "of", "on",
-    "or", "per", "the", "to", "vs", "via", "with",
+    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "nor", "of", "on", "or", "per",
+    "the", "to", "vs", "via", "with",
 ];
 
 fn title_case(text: &str) -> String {
@@ -292,8 +324,14 @@ pub fn transfer_heading_casing(
     rewritten_heading: &str,
     preserve_names: bool,
 ) -> String {
-    let src_matches: Vec<&str> = WORD_RE.find_iter(source_heading).map(|m| m.as_str()).collect();
-    let dst_matches: Vec<&str> = WORD_RE.find_iter(rewritten_heading).map(|m| m.as_str()).collect();
+    let src_matches: Vec<&str> = WORD_RE
+        .find_iter(source_heading)
+        .map(|m| m.as_str())
+        .collect();
+    let dst_matches: Vec<&str> = WORD_RE
+        .find_iter(rewritten_heading)
+        .map(|m| m.as_str())
+        .collect();
     if dst_matches.is_empty() {
         return rewritten_heading.to_string();
     }
@@ -331,14 +369,14 @@ pub fn transfer_heading_casing(
 }
 
 const NAME_STOPWORDS: &[&str] = &[
-    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "near", "nor",
-    "of", "on", "or", "per", "the", "to", "vs", "via", "with", "without", "over", "under",
-    "has", "have", "had", "is", "are", "was", "were", "be", "being", "been",
+    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "near", "nor", "of",
+    "on", "or", "per", "the", "to", "vs", "via", "with", "without", "over", "under", "has", "have",
+    "had", "is", "are", "was", "were", "be", "being", "been",
 ];
 
 const NAME_RUN_FOLLOWERS: &[&str] = &[
-    "has", "have", "had", "is", "are", "was", "were", "be", "being", "been", "does", "do",
-    "did", "can", "could", "will", "would", "should", "may", "might", "must",
+    "has", "have", "had", "is", "are", "was", "were", "be", "being", "been", "does", "do", "did",
+    "can", "could", "will", "would", "should", "may", "might", "must",
 ];
 
 fn is_title_token(word: &str) -> bool {
@@ -396,7 +434,10 @@ fn preserve_proper_name_case_fn(source_heading: &str, transformed: &str) -> Stri
     }
     let mut out = transformed.to_string();
     for idx in name_indices {
-        let src_matches: Vec<&str> = WORD_RE.find_iter(source_heading).map(|m| m.as_str()).collect();
+        let src_matches: Vec<&str> = WORD_RE
+            .find_iter(source_heading)
+            .map(|m| m.as_str())
+            .collect();
         if idx >= src_matches.len() {
             break;
         }
@@ -459,7 +500,10 @@ pub fn enforce_heading_case_normalization_from_source(
     preserve_proper_name_case: bool,
 ) -> (String, usize) {
     let src_lines: Vec<&str> = source_markdown.split('\n').collect();
-    let mut out_lines: Vec<String> = rewritten_markdown.split('\n').map(|s| s.to_string()).collect();
+    let mut out_lines: Vec<String> = rewritten_markdown
+        .split('\n')
+        .map(|s| s.to_string())
+        .collect();
 
     let mut src_headings: Vec<(usize, String)> = Vec::new();
     let mut i = 0usize;
@@ -525,6 +569,3 @@ pub fn enforce_heading_case_normalization_from_source(
     }
     (out_lines.join("\n"), edits)
 }
-
-
-

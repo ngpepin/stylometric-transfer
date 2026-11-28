@@ -4,7 +4,6 @@
 use crate::filters;
 use crate::headings;
 use crate::spelling::{enforce_local_spelling, SpellingRules};
-use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -43,10 +42,26 @@ impl Default for HumanizerMandatory {
     }
 }
 
-static WORD_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"[A-Za-z][A-Za-z']*").unwrap());
-static ATX_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\s{0,3}#{1,8})\s+(.*)$").unwrap());
-
 pub const EM_DASH: char = '\u{2014}';
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    #[test]
+    fn normalizes_typographic_quotes() {
+        assert_eq!(
+            enforce_straight_double_quotes("“text”"),
+            ("\"text\"".into(), 2)
+        );
+        assert_eq!(enforce_straight_single_quotes("don’t"), ("don't".into(), 1));
+    }
+    #[test]
+    fn replaces_prose_em_dash() {
+        let (text, count) = enforce_no_em_dashes("one—two");
+        assert_eq!(count, 1);
+        assert!(!text.contains(EM_DASH));
+    }
+}
 
 /// Replace em dashes with a comma-safe alternative, preserving code fences.
 pub fn enforce_no_em_dashes(text: &str) -> (String, usize) {
@@ -250,7 +265,10 @@ pub fn load_mandatory(tunables: &Value) -> HumanizerMandatory {
         .trim()
         .to_lowercase();
     if mode.is_empty() {
-        mode = match mandatory.get("allow_heading_case_changes").and_then(Value::as_bool) {
+        mode = match mandatory
+            .get("allow_heading_case_changes")
+            .and_then(Value::as_bool)
+        {
             Some(true) => "automatic".to_string(),
             Some(false) => "identical".to_string(),
             None => String::new(),
@@ -267,10 +285,8 @@ pub fn load_mandatory(tunables: &Value) -> HumanizerMandatory {
         .unwrap_or(true);
     match mandatory.get("sanitize_heading_qualifiers") {
         Some(Value::Object(obj)) => {
-            conf.sanitize_heading_qualifiers = obj
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
+            conf.sanitize_heading_qualifiers =
+                obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
             conf.heading_qualifier_allowlist = obj
                 .get("allowlist")
                 .and_then(Value::as_array)
@@ -366,9 +382,8 @@ pub fn apply_mandatory_humanizer(
         if replaced > 0 {
             changes.push(PostprocessChange {
                 rule_or_field: "punctuation.double_quotes".to_string(),
-                reason:
-                    "Curly double quotes normalized to straight quotes (humanizer_mandatory)."
-                        .to_string(),
+                reason: "Curly double quotes normalized to straight quotes (humanizer_mandatory)."
+                    .to_string(),
                 count: replaced,
             });
         }
@@ -380,9 +395,8 @@ pub fn apply_mandatory_humanizer(
         if replaced > 0 {
             changes.push(PostprocessChange {
                 rule_or_field: "punctuation.single_quotes".to_string(),
-                reason:
-                    "Curly single quotes normalized to straight quotes (humanizer_mandatory)."
-                        .to_string(),
+                reason: "Curly single quotes normalized to straight quotes (humanizer_mandatory)."
+                    .to_string(),
                 count: replaced,
             });
         }

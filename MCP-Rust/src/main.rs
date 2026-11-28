@@ -18,6 +18,7 @@ mod scoring;
 mod spelling;
 mod store;
 mod text;
+mod validate;
 
 use std::path::PathBuf;
 
@@ -33,8 +34,10 @@ USAGE:
                              [--out FILE] [--store] [--scaffold]
   stylometric-mcp apply --fingerprint FILE --input FILE [--out FILE]
                         [--1st-person|--2nd-person|--3rd-person]
-                        [--author-name N]
-  stylometric-mcp --help | --version
+ [--author-name N] [--perplexity LEVEL]
+ [--roster-model MODEL ...] [--roster-seed N]
+ stylometric-mcp validate --fingerprint FILE
+ stylometric-mcp --help | --version
 
 CONFIG:
   --config PATH selects an LLM connection file. When omitted, a local
@@ -134,10 +137,7 @@ fn run_fingerprint(args: &[String], config: &llm::LlmConfig) -> Result<(), Strin
     } else {
         None
     };
-    let documents = vec![fingerprint::Document {
-        title,
-        text: body,
-    }];
+    let documents = vec![fingerprint::Document { title, text: body }];
     let options = fingerprint::FingerprintOptions {
         profile_id,
         author_name,
@@ -166,6 +166,9 @@ fn run_apply(args: &[String], config: &llm::LlmConfig) -> Result<(), String> {
     let mut fingerprint_path: Option<PathBuf> = None;
     let mut person: Option<apply::PersonOverride> = None;
     let mut author_name: Option<String> = None;
+    let mut perplexity = None;
+    let mut roster = Vec::new();
+    let mut roster_seed = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -179,6 +182,15 @@ fn run_apply(args: &[String], config: &llm::LlmConfig) -> Result<(), String> {
             "--1st-person" => person = Some(apply::PersonOverride::First),
             "--2nd-person" => person = Some(apply::PersonOverride::Second),
             "--3rd-person" => person = Some(apply::PersonOverride::Third),
+            "--perplexity" => perplexity = Some(next_value(args, &mut index)?),
+            "--roster-model" => roster.push(next_value(args, &mut index)?),
+            "--roster-seed" => {
+                roster_seed = Some(
+                    next_value(args, &mut index)?
+                        .parse::<u64>()
+                        .map_err(|_| "invalid roster seed")?,
+                )
+            }
             "--author-name" => author_name = Some(next_value(args, &mut index)?),
             _ => {}
         }
@@ -194,6 +206,9 @@ fn run_apply(args: &[String], config: &llm::LlmConfig) -> Result<(), String> {
         person,
         author_name,
         max_retries: None,
+        perplexity,
+        roster,
+        roster_seed,
     };
     let result = apply::apply_fingerprint(&fingerprint, &markdown, config, &options)?;
     let rendered = result
@@ -226,6 +241,26 @@ fn run(args: &[String]) -> Result<(), String> {
             return Ok(());
         }
         _ => {}
+    }
+    if args[0] == "validate" {
+        let index = args
+            .iter()
+            .position(|a| a == "--fingerprint" || a == "-f")
+            .ok_or("--fingerprint is required")?;
+        let path = args.get(index + 1).ok_or("missing fingerprint path")?;
+        let raw = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let value: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|e| format!("invalid JSON: {e}"))?;
+        let errors = validate::validate(&value);
+        println!(
+            "{}",
+            serde_json::json!({"valid":errors.is_empty(),"errors":errors})
+        );
+        return if errors.is_empty() {
+            Ok(())
+        } else {
+            Err("fingerprint validation failed".into())
+        };
     }
     let config = load_config(&args[1..])?;
     match args[0].as_str() {

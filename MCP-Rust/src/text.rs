@@ -7,14 +7,11 @@
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-static WORD_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"[A-Za-z0-9]+(?:'[A-Za-z0-9]+)?").unwrap());
+static WORD_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"[A-Za-z0-9]+(?:'[A-Za-z0-9]+)?").unwrap());
 static PARA_SPLIT_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\n\s*\n+").unwrap());
 static WS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
 static CONTRACTION_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\b\w+(?:n't|'re|'ve|'ll|'d|'m|'s)\b").unwrap());
-static APPOSITIVE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r",\s+(?:a|an|the|which|who|that)\b").unwrap());
 
 /// Tokenize text into word-like units (borrowed slices; no per-token allocation).
 pub fn words(text: &str) -> Vec<&str> {
@@ -42,11 +39,6 @@ pub fn collapse_ws(text: &str) -> String {
 /// Count contraction occurrences with the heuristic used by the profiler.
 pub fn contraction_hits(text: &str) -> usize {
     CONTRACTION_RE.find_iter(text).count()
-}
-
-/// Count appositive-ish `, a|an|the|which|who|that` occurrences.
-pub fn appositive_hits(text: &str) -> usize {
-    APPOSITIVE_RE.find_iter(&text.to_lowercase()).count()
 }
 
 /// Split text into sentences using the same heuristic as the Python version:
@@ -168,17 +160,6 @@ pub fn safe_stdev(xs: &[usize]) -> f64 {
         .sum::<f64>()
         / xs.len() as f64;
     var.sqrt()
-}
-
-/// Clamp into the `[0, 1]` range.
-pub fn clamp01(x: f64) -> f64 {
-    if x < 0.0 {
-        0.0
-    } else if x > 1.0 {
-        1.0
-    } else {
-        x
-    }
 }
 
 /// Rough token estimate used for prompt budgeting (~4 characters per token).

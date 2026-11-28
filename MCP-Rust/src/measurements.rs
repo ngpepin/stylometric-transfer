@@ -8,28 +8,181 @@ use crate::text;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+static ENTITY_NAMES: Lazy<HashSet<Vec<String>>> = Lazy::new(|| {
+    crate::resources::entity_blacklist()
+        .iter()
+        .map(|s| entity_tokens(s))
+        .filter(|v| !v.is_empty() && (v.len() > 1 || v[0].len() >= 3))
+        .collect()
+});
+static ENTITY_MAX_LEN: Lazy<usize> =
+    Lazy::new(|| ENTITY_NAMES.iter().map(Vec::len).max().unwrap_or(1));
+static COMMON_WORDS: Lazy<Vec<(String, Option<f64>)>> = Lazy::new(|| {
+    let mut entries: Vec<_> = crate::resources::common_words()
+        .iter()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            Some((
+                parts.next()?.to_lowercase(),
+                parts.next().and_then(|v| v.parse::<f64>().ok()),
+            ))
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        b.1.unwrap_or(f64::NEG_INFINITY)
+            .total_cmp(&a.1.unwrap_or(f64::NEG_INFINITY))
+    });
+    entries
+});
+static LEXICAL_SPELLING: Lazy<crate::spelling::SpellingRules> =
+    Lazy::new(|| crate::spelling::SpellingRules::from_json(&crate::resources::SPELLING_RULES));
+
+fn entity_tokens(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn contains_entity(s: &str) -> bool {
+    let tokens = entity_tokens(s);
+    (1..=tokens.len().min(*ENTITY_MAX_LEN))
+        .any(|n| tokens.windows(n).any(|w| ENTITY_NAMES.contains(w)))
+}
+
+fn lexical_signals(source: &str, tokens: &[String], stop: &BTreeSet<&str>) -> (Value, Value) {
+    use sha2::{Digest, Sha256};
+    let mut counts = HashMap::<&str, usize>::new();
+    let mut caps = HashMap::<String, usize>::new();
+    for t in tokens {
+        *counts.entry(t).or_default() += 1;
+    }
+    for t in text::words(source) {
+        if t.chars().next().is_some_and(char::is_uppercase) {
+            *caps.entry(t.to_lowercase()).or_default() += 1;
+        }
+    }
+    let max_count = (tokens.len() / 10000).clamp(2, 5);
+    let mut candidates = Vec::new();
+    for (&word, &count) in &counts {
+        if count > max_count
+            || word.len() < 4
+            || stop.contains(word)
+            || !word.bytes().all(|b| b.is_ascii_alphabetic())
+            || ROMAN_RE.is_match(word)
+            || contains_entity(word)
+        {
+            continue;
+        }
+        let repeated = word.len() >= 8
+            && (3..=word.len() / 2).any(|n| {
+                word.len() % n == 0
+                    && word
+                        .as_bytes()
+                        .chunks(n)
+                        .all(|part| part == &word.as_bytes()[..n])
+            });
+        let glued =
+            word.len() >= 12 && word.chars().take_while(|c| !"aeiouy".contains(*c)).count() >= 5;
+        let cap_ratio = *caps.get(word).unwrap_or(&0) as f64 / count as f64;
+        if repeated || glued || cap_ratio >= 0.6 {
+            continue;
+        }
+        candidates.push((word, count, cap_ratio, Sha256::digest(word.as_bytes())));
+    }
+    candidates.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)).then(a.3.cmp(&b.3)));
+    let mut buckets = std::collections::BTreeMap::<u8, std::collections::VecDeque<_>>::new();
+    for item in candidates {
+        buckets
+            .entry(item.0.as_bytes()[0])
+            .or_default()
+            .push_back(item);
+    }
+    let mut chosen = Vec::new();
+    while chosen.len() < 40 && !buckets.is_empty() {
+        for bucket in buckets.values_mut() {
+            if chosen.len() == 40 {
+                break;
+            }
+            if let Some(item) = bucket.pop_front() {
+                chosen.push(item);
+            }
+        }
+        buckets.retain(|_, v| !v.is_empty());
+    }
+    chosen.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.1.cmp(&b.1)).then(a.3.cmp(&b.3)));
+    let mut normalized: Vec<(String, usize)> = Vec::new();
+    for (word, count, _, _) in chosen
+        .into_iter()
+        .take(crate::resources::tunable_u64(&["lexical_signals", "rare_words_limit"], 100) as usize)
+    {
+        let word = crate::spelling::normalize_text_spelling(word, &LEXICAL_SPELLING);
+        if let Some(item) = normalized.iter_mut().find(|v| v.0 == word) {
+            item.1 += count;
+        } else {
+            normalized.push((word, count));
+        }
+    }
+    let rare:Vec<Value>=normalized.into_iter().map(|(word,count)| json!({"word":word,"count":count,"rate_per_1000w":rate(count,tokens.len())})).collect();
+    let absent: Vec<Value> = COMMON_WORDS
+        .iter()
+        .filter(|(word, _)| {
+            word.len() >= 3
+                && !stop.contains(word.as_str())
+                && !counts.contains_key(word.as_str())
+                && word.bytes().all(|b| b.is_ascii_alphabetic())
+                && !contains_entity(word)
+        })
+        .take(
+            crate::resources::tunable_u64(&["lexical_avoidance", "rare_words_limit"], 100) as usize,
+        )
+        .map(|(word, freq)| {
+            let mut v = json!({"word":word,"count":0,"rate_per_1000w":0.0});
+            if let Some(f) = freq {
+                v["zipf_frequency"] = json!(f);
+            }
+            v
+        })
+        .collect();
+    (
+        json!({"rare_words":rare,"rare_word_max_count":max_count,"rare_word_min_length":4}),
+        json!(absent),
+    )
+}
 
 static APPOSITIVE_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r",\s+(?:a|an|the|which|who|that)\b").unwrap());
 static ROMAN_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[ivxlcdm]+$").unwrap());
 
 /// Sentence-length histogram bins (inclusive lower, optional upper).
-pub const SENTENCE_BINS: [(usize, Option<usize>); 5] =
-    [(0, Some(9)), (10, Some(17)), (18, Some(25)), (26, Some(40)), (41, None)];
+pub const SENTENCE_BINS: [(usize, Option<usize>); 5] = [
+    (0, Some(9)),
+    (10, Some(17)),
+    (18, Some(25)),
+    (26, Some(40)),
+    (41, None),
+];
 /// Paragraph-length histogram bins (sentences per paragraph).
-pub const PARAGRAPH_BINS: [(usize, Option<usize>); 5] =
-    [(1, Some(1)), (2, Some(3)), (4, Some(5)), (6, Some(8)), (9, None)];
+pub const PARAGRAPH_BINS: [(usize, Option<usize>); 5] = [
+    (1, Some(1)),
+    (2, Some(3)),
+    (4, Some(5)),
+    (6, Some(8)),
+    (9, None),
+];
 
 const SENTENCE_BIN_LABELS: [&str; 5] = ["<10", "10-17", "18-25", "26-40", ">40"];
 const PARAGRAPH_BIN_LABELS: [&str; 5] = ["1", "2-3", "4-5", "6-8", ">8"];
 
 fn stop_words() -> BTreeSet<&'static str> {
     [
-        "the", "a", "an", "and", "or", "but", "if", "then", "to", "of", "in", "on", "for",
-        "with", "as", "is", "are", "was", "were", "be", "been", "it", "that", "this",
-        "these", "those", "i", "you", "he", "she", "they", "we", "me", "him", "her",
-        "them", "my", "your", "our", "their", "at", "by",
+        "the", "a", "an", "and", "or", "but", "if", "then", "to", "of", "in", "on", "for", "with",
+        "as", "is", "are", "was", "were", "be", "been", "it", "that", "this", "these", "those",
+        "i", "you", "he", "she", "they", "we", "me", "him", "her", "them", "my", "your", "our",
+        "their", "at", "by",
     ]
     .into_iter()
     .collect()
@@ -115,19 +268,83 @@ pub fn detect_english_spelling_variant(text: &str) -> Value {
 }
 /// Classic stylometry function-word list (identical to the Python source).
 pub const FUNCTION_WORDS: &[&str] = &[
-    "the", "a", "an", "and", "or", "but", "if", "then", "because", "so", "while", "although",
-    "though", "of", "in", "on", "for", "with", "as", "by", "from", "to", "into", "over", "under",
-    "between", "is", "are", "was", "were", "be", "been", "being", "it", "this", "that", "these",
-    "those", "i", "we", "you", "he", "she", "they", "me", "us", "him", "her", "them", "my", "our",
-    "your", "their", "not", "no", "nor", "very", "also", "even", "only", "just", "rather",
-    "however", "therefore",
+    "the",
+    "a",
+    "an",
+    "and",
+    "or",
+    "but",
+    "if",
+    "then",
+    "because",
+    "so",
+    "while",
+    "although",
+    "though",
+    "of",
+    "in",
+    "on",
+    "for",
+    "with",
+    "as",
+    "by",
+    "from",
+    "to",
+    "into",
+    "over",
+    "under",
+    "between",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "being",
+    "it",
+    "this",
+    "that",
+    "these",
+    "those",
+    "i",
+    "we",
+    "you",
+    "he",
+    "she",
+    "they",
+    "me",
+    "us",
+    "him",
+    "her",
+    "them",
+    "my",
+    "our",
+    "your",
+    "their",
+    "not",
+    "no",
+    "nor",
+    "very",
+    "also",
+    "even",
+    "only",
+    "just",
+    "rather",
+    "however",
+    "therefore",
 ];
 
 pub const HEDGE_TERMS: &[&str] = &[
     "may", "might", "perhaps", "likely", "possibly", "seems", "appears", "suggests", "tends",
 ];
-pub const BOOSTER_TERMS: &[&str] =
-    &["clearly", "obviously", "certainly", "undoubtedly", "indeed", "surely"];
+pub const BOOSTER_TERMS: &[&str] = &[
+    "clearly",
+    "obviously",
+    "certainly",
+    "undoubtedly",
+    "indeed",
+    "surely",
+];
 pub const DIRECTIVE_TERMS: &[&str] = &["must", "should", "need", "needs", "ought", "required"];
 pub const FIRST_PERSON: &[&str] = &["i", "me", "my", "mine", "we", "us", "our", "ours"];
 pub const SECOND_PERSON: &[&str] = &["you", "your", "yours"];
@@ -158,14 +375,14 @@ pub const TRANSITION_TERMS: &[&str] = &[
 pub const SPECULATIVE_TERMS: &[&str] = &[
     "may", "might", "perhaps", "possibly", "could", "seems", "appears", "suggests", "tends",
 ];
-pub const PROBABILISTIC_TERMS: &[&str] =
-    &["likely", "unlikely", "probable", "probably", "odds", "chance"];
-pub const ASSERTIVE_TERMS: &[&str] =
-    &["clearly", "certainly", "undoubtedly", "indeed", "surely"];
+pub const PROBABILISTIC_TERMS: &[&str] = &[
+    "likely", "unlikely", "probable", "probably", "odds", "chance",
+];
+pub const ASSERTIVE_TERMS: &[&str] = &["clearly", "certainly", "undoubtedly", "indeed", "surely"];
 
 pub const SUBORDINATOR_TERMS: &[&str] = &[
-    "because", "although", "though", "while", "if", "when", "since", "unless", "whereas",
-    "after", "before", "once", "until",
+    "because", "although", "though", "while", "if", "when", "since", "unless", "whereas", "after",
+    "before", "once", "until",
 ];
 
 pub const CLAIM_MARKERS: &[&str] = &[
@@ -200,8 +417,14 @@ pub const COUNTERPOINT_MARKERS: &[&str] = &[
     "nevertheless",
     "nonetheless",
 ];
-pub const CONCESSION_MARKERS: &[&str] =
-    &["although", "though", "even though", "while", "granted", "admittedly"];
+pub const CONCESSION_MARKERS: &[&str] = &[
+    "although",
+    "though",
+    "even though",
+    "while",
+    "granted",
+    "admittedly",
+];
 pub const SYNTHESIS_MARKERS: &[&str] = &[
     "overall",
     "in sum",
@@ -211,10 +434,25 @@ pub const SYNTHESIS_MARKERS: &[&str] = &[
     "in conclusion",
 ];
 
-pub const INTENSIFIER_TERMS: &[&str] =
-    &["very", "really", "extremely", "highly", "incredibly", "quite", "so"];
+pub const INTENSIFIER_TERMS: &[&str] = &[
+    "very",
+    "really",
+    "extremely",
+    "highly",
+    "incredibly",
+    "quite",
+    "so",
+];
 pub const EMOTIONAL_ADJECTIVE_TERMS: &[&str] = &[
-    "happy", "sad", "angry", "afraid", "anxious", "excited", "terrible", "wonderful", "awful",
+    "happy",
+    "sad",
+    "angry",
+    "afraid",
+    "anxious",
+    "excited",
+    "terrible",
+    "wonderful",
+    "awful",
     "lovely",
 ];
 pub const INFORMAL_SLANG_TERMS: &[&str] = &[
@@ -244,7 +482,7 @@ fn rate(count: usize, total_words: usize) -> f64 {
 fn top_pairs(counts: &HashMap<String, usize>, limit: usize) -> Vec<(String, usize)> {
     let mut rows: Vec<(String, usize)> = counts
         .iter()
-        .filter(|(_, c)| **c > 0)
+        .filter(|(phrase, c)| **c > 0 && !contains_entity(phrase))
         .map(|(k, c)| (k.clone(), *c))
         .collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -259,15 +497,6 @@ fn pairs_json(rows: &[(String, usize)]) -> Value {
             .map(|(p, c)| json!({"phrase": p, "count": c}))
             .collect(),
     )
-}
-/// Build `{key: rate_per_1000w}` for a term set.
-fn rates_for(tokens: &[String], total_words: usize, terms: &[&str]) -> Value {
-    let mut map = Map::new();
-    for term in terms {
-        let count = tokens.iter().filter(|t| t.as_str() == *term).count();
-        map.insert((*term).to_string(), json!(rate(count, total_words)));
-    }
-    Value::Object(map)
 }
 
 /// Count occurrences of each key inside `text` (used for punctuation counts).
@@ -308,10 +537,7 @@ pub fn compute_measurements(text: &str) -> Value {
     let tokens_owned = text::lowered_words(text);
     let total_words = tokens_owned.len();
     let sentences = text::split_sentences(text);
-    let sent_lens: Vec<usize> = sentences
-        .iter()
-        .map(|s| text::word_count(s))
-        .collect();
+    let sent_lens: Vec<usize> = sentences.iter().map(|s| text::word_count(s)).collect();
     let sent_hist = text::histogram(&sent_lens, &SENTENCE_BINS);
 
     let paragraphs = text::split_paragraphs(text);
@@ -347,7 +573,7 @@ pub fn compute_measurements(text: &str) -> Value {
         comma_and as f64 / and_total as f64
     };
 
-// Function-word profile (classic stylometry).
+    // Function-word profile (classic stylometry).
     let mut fw_counts: HashMap<&str, usize> = HashMap::new();
     for fw in FUNCTION_WORDS {
         fw_counts.insert(*fw, 0);
@@ -382,6 +608,7 @@ pub fn compute_measurements(text: &str) -> Value {
     let third_hits = count_terms(&tokens_owned, THIRD_PERSON);
     // Sentence openers and discourse-marker positions.
     let stop = stop_words();
+    let (lexical, absent_words) = lexical_signals(text, &tokens_owned, &stop);
     let mut sent_openers: HashMap<String, usize> = HashMap::new();
     let mut transition_hits: HashMap<String, usize> = HashMap::new();
     let mut transition_start_hits = 0usize;
@@ -491,134 +718,152 @@ pub fn compute_measurements(text: &str) -> Value {
 
     // Self-echo repetition (bigram/trigram recurrence).
     let ngram_stop: BTreeSet<&str> = [
-        "the", "a", "an", "and", "or", "but", "if", "then", "to", "of", "in", "on", "for",
-        "with", "as",
+        "the", "a", "an", "and", "or", "but", "if", "then", "to", "of", "in", "on", "for", "with",
+        "as",
     ]
     .into_iter()
     .collect();
-    let bigrams = ngrams(&tokens_owned, 2, &ngram_stop);
-    let trigrams = ngrams(&tokens_owned, 3, &ngram_stop);
-    let bigram_repeat = repeat_rate(&bigrams, 3);
-    let trigram_repeat = repeat_rate(&trigrams, 3);
-
+    let bigram_repeat = repeat_rate(&tokens_owned, 2, &ngram_stop, 3);
+    let trigram_repeat = repeat_rate(&tokens_owned, 3, &ngram_stop, 3);
 
     json!({
-        "totals": {
-            "total_words_est": total_words,
-            "total_sentences_est": sentences.len(),
-            "total_paragraphs_est": paragraphs.len()
-        },
-        "sentence": {
-            "length_words": {
-                "histogram_bins": SENTENCE_BIN_LABELS,
-                "histogram_p": sent_hist
-            }
-        },
-        "paragraph": {
-            "length_sentences_histogram_bins": PARAGRAPH_BIN_LABELS,
-            "length_sentences_histogram_p": para_hist,
-            "one_sentence_paragraph_rate": one_sentence_rate
-        },
-        "punctuation": {
-            "counts": Value::Object(
-                punct_counts
-                    .iter()
-                    .map(|(k, v)| ((*k).to_string(), json!(v)))
-                    .collect()
-            ),
-            "rates_per_1000w": punctuation_rates(&punct_counts, total_words)
-        },
-        "orthography_signals": {
-            "contractions_rate": contraction_rate,
-            "oxford_comma_signal": oxford_signal,
-            "spelling_variant": detect_english_spelling_variant(text)
-        },
-        "function_words": {
-            "rates_per_1000w": fw_rates,
-            "top": fw_top
-        },
-        "stance_signals": {
-            "hedge_rate": rate(hedge_hits, total_words),
-            "booster_rate": rate(booster_hits, total_words),
-            "directive_rate": rate(directive_hits, total_words),
-            "first_person_rate": rate(first_hits, total_words),
-            "second_person_rate": rate(second_hits, total_words),
-            "third_person_rate": rate(third_hits, total_words)
-        },
-        "templates_signals": {
-            "sentence_openers_top": pairs_json(&top_pairs(&sent_openers, 20)),
-            "transition_openers_top": pairs_json(&top_pairs(&transition_hits, 15)),
-            "transition_marker_positions": {
-                "start_rate_per_1000w": rate(transition_start_hits, total_words),
-                "mid_rate_per_1000w": rate(transition_mid_hits, total_words)
-            }
-        },
-        "rhetoric_moves": {
-            "claim_rate": rate(claim_hits, total_words),
-            "evidence_rate": rate(evidence_hits, total_words),
-            "counterpoint_rate": rate(counter_hits, total_words),
-            "concession_rate": rate(concession_hits, total_words),
-            "synthesis_rate": rate(synthesis_hits, total_words),
-            "claim_evidence_ratio": claim_hits as f64 / (evidence_hits.max(1)) as f64
-        },
-        "paragraph_cadence": {
-            "opening_sentence_length_mean": text::safe_mean(&opening_lens),
-            "opening_sentence_length_stdev": text::safe_stdev(&opening_lens),
-            "closing_sentence_length_mean": text::safe_mean(&closing_lens),
-            "closing_sentence_length_stdev": text::safe_stdev(&closing_lens)
-        },
-        "epistemic_profile": {
-            "speculative_rate": rate(speculative_hits, total_words),
-            "probabilistic_rate": rate(probabilistic_hits, total_words),
-            "assertive_rate": rate(assertive_hits, total_words),
-            "directive_rate": rate(directive_hits, total_words)
-        },
-        "syntax_texture": {
-            "subordinate_clause_rate": rate(subordinator_hits, total_words),
-            "parenthetical_rate": rate(parenthetical_hits, total_words),
-            "appositive_rate": rate(appositive_hits, total_words)
-        },
-        "lexical_avoidance": {
-            "category_rates_per_1000w": avoidance_rates
-        },
-        "repetition": {
-            "bigram_repeat_rate": bigram_repeat,
-            "trigram_repeat_rate": trigram_repeat,
-            "min_repeat_count": 3
-        },
-        "comma_density_per_100w": if total_words == 0 {
-            0.0
-        } else {
-            (commas as f64 / total_words as f64) * 100.0
-        }
-    })
+           "totals": {
+               "total_words_est": total_words,
+               "total_sentences_est": sentences.len(),
+               "total_paragraphs_est": paragraphs.len()
+           },
+           "sentence": {
+               "length_words": {
+                   "histogram_bins": SENTENCE_BIN_LABELS,
+                   "histogram_p": sent_hist
+               }
+           },
+           "paragraph": {
+               "length_sentences_histogram_bins": PARAGRAPH_BIN_LABELS,
+               "length_sentences_histogram_p": para_hist,
+               "one_sentence_paragraph_rate": one_sentence_rate
+           },
+           "punctuation": {
+               "counts": Value::Object(
+                   punct_counts
+                       .iter()
+                       .map(|(k, v)| ((*k).to_string(), json!(v)))
+                       .collect()
+               ),
+               "rates_per_1000w": punctuation_rates(&punct_counts, total_words)
+           },
+           "orthography_signals": {
+               "contractions_rate": contraction_rate,
+               "oxford_comma_signal": oxford_signal,
+               "spelling_variant": detect_english_spelling_variant(text)
+           },
+           "function_words": {
+               "rates_per_1000w": fw_rates,
+               "top": fw_top
+           },
+           "stance_signals": {
+               "hedge_rate": rate(hedge_hits, total_words),
+               "booster_rate": rate(booster_hits, total_words),
+               "directive_rate": rate(directive_hits, total_words),
+               "first_person_rate": rate(first_hits, total_words),
+               "second_person_rate": rate(second_hits, total_words),
+               "third_person_rate": rate(third_hits, total_words)
+           },
+           "templates_signals": {
+               "sentence_openers_top": pairs_json(&top_pairs(&sent_openers, 20)),
+               "transition_openers_top": pairs_json(&top_pairs(&transition_hits, 15)),
+               "transition_marker_positions": {
+                   "start_rate_per_1000w": rate(transition_start_hits, total_words),
+                   "mid_rate_per_1000w": rate(transition_mid_hits, total_words)
+               }
+           },
+           "rhetoric_moves": {
+               "claim_rate": rate(claim_hits, total_words),
+               "evidence_rate": rate(evidence_hits, total_words),
+               "counterpoint_rate": rate(counter_hits, total_words),
+               "concession_rate": rate(concession_hits, total_words),
+               "synthesis_rate": rate(synthesis_hits, total_words),
+               "claim_evidence_ratio": claim_hits as f64 / (evidence_hits.max(1)) as f64
+           },
+           "paragraph_cadence": {
+               "opening_sentence_length_mean": text::safe_mean(&opening_lens),
+               "opening_sentence_length_stdev": text::safe_stdev(&opening_lens),
+               "closing_sentence_length_mean": text::safe_mean(&closing_lens),
+               "closing_sentence_length_stdev": text::safe_stdev(&closing_lens)
+           },
+           "epistemic_profile": {
+               "speculative_rate": rate(speculative_hits, total_words),
+               "probabilistic_rate": rate(probabilistic_hits, total_words),
+               "assertive_rate": rate(assertive_hits, total_words),
+               "directive_rate": rate(directive_hits, total_words)
+           },
+           "syntax_texture": {
+               "subordinate_clause_rate": rate(subordinator_hits, total_words),
+               "parenthetical_rate": rate(parenthetical_hits, total_words),
+               "appositive_rate": rate(appositive_hits, total_words)
+           },
+    "lexical_signals": lexical,
+    "lexical_avoidance": {
+    "category_rates_per_1000w": avoidance_rates,
+    "rare_words": absent_words
+           },
+           "repetition": {
+               "bigram_repeat_rate": bigram_repeat,
+               "trigram_repeat_rate": trigram_repeat,
+               "min_repeat_count": 3
+           },
+           "comma_density_per_100w": if total_words == 0 {
+               0.0
+           } else {
+               (commas as f64 / total_words as f64) * 100.0
+           }
+       })
 }
-/// Generate n-grams, skipping windows that are mostly stop words.
-fn ngrams(tokens: &[String], n: usize, stop: &BTreeSet<&str>) -> Vec<String> {
+/// Fraction of eligible n-gram occurrences that recur at least `min_count`
+/// times. Borrow token windows directly, avoiding an allocation per n-gram.
+fn repeat_rate(tokens: &[String], n: usize, stop: &BTreeSet<&str>, min_count: usize) -> f64 {
     if n == 0 || tokens.len() < n {
-        return Vec::new();
+        return 0.0;
     }
-    let mut out = Vec::new();
-    for i in 0..=(tokens.len() - n) {
-        let chunk = &tokens[i..i + n];
+    let mut counts: HashMap<&[String], usize> = HashMap::new();
+    let mut total = 0usize;
+    for chunk in tokens.windows(n) {
         let stop_hits = chunk.iter().filter(|t| stop.contains(t.as_str())).count();
         if stop_hits >= n.saturating_sub(1) {
             continue;
         }
-        out.push(chunk.join(" "));
+        *counts.entry(chunk).or_insert(0) += 1;
+        total += 1;
     }
-    out
-}
-
-/// Fraction of n-grams that recur at least `min_count` times.
-fn repeat_rate(ngrams: &[String], min_count: usize) -> f64 {
-    if ngrams.is_empty() {
+    if total == 0 {
         return 0.0;
     }
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for gram in ngrams {
-        *counts.entry(gram.as_str()).or_insert(0) += 1;
-    }
     let repeated: usize = counts.values().filter(|c| **c >= min_count).sum();
-    repeated as f64 / ngrams.len() as f64
+    repeated as f64 / total as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repetition_counts_occurrences_not_unique_phrases() {
+        let tokens = text::lowered_words("red blue red blue red blue");
+        let stop = BTreeSet::new();
+        assert_eq!(repeat_rate(&tokens, 2, &stop, 3), 3.0 / 5.0);
+        assert_eq!(repeat_rate(&tokens, 3, &stop, 3), 0.0);
+        assert_eq!(repeat_rate(&tokens, 0, &stop, 3), 0.0);
+        assert_eq!(repeat_rate(&[], 2, &stop, 3), 0.0);
+        let stop = BTreeSet::from(["red"]);
+        assert_eq!(repeat_rate(&tokens, 2, &stop, 3), 0.0);
+    }
+
+    #[test]
+    fn measurements_are_deterministic() {
+        let input = "We review small tools. However, they need tests.\n\nClear results matter.";
+        let first = compute_measurements(input);
+        assert_eq!(first, compute_measurements(input));
+        assert_eq!(first["totals"]["total_sentences_est"], 3);
+        assert_eq!(first["totals"]["total_paragraphs_est"], 2);
+    }
 }

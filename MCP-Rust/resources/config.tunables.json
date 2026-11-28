@@ -286,7 +286,7 @@
   },
   "style_retry": {
     "enabled": true,
-    "threshold": 0.59,
+    "threshold": 0.55,
     "max_retries": 1,
     "voice_max_retries": 1
   },

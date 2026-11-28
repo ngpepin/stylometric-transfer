@@ -17,6 +17,8 @@ pub const LLM_CONFIG_JSON: &str = include_str!("../resources/config.llm.json");
 
 /// Bundled prompt templates (`resources/prompts.json`).
 pub const PROMPTS_JSON: &str = include_str!("../resources/prompts.json");
+pub const FINGERPRINT_SCHEMA_JSON: &str =
+    include_str!("../resources/style_fingerprint_schema.json");
 /// Bundled runtime tunables (`resources/config.tunables.json`).
 pub const TUNABLES_JSON: &str = include_str!("../resources/config.tunables.json");
 /// Bundled locale spelling rules (`resources/config.local_spelling_rules.json`).
@@ -24,10 +26,8 @@ pub const SPELLING_RULES_JSON: &str = include_str!("../resources/config.local_sp
 /// Bundled global avoid list, one entry per line (`resources/config.avoid.txt`).
 pub const AVOID_TXT: &str = include_str!("../resources/config.avoid.txt");
 /// Bundled common-word list, one entry per line (`resources/config.common_words.txt`).
-#[allow(dead_code)]
 pub const COMMON_WORDS_TXT: &str = include_str!("../resources/config.common_words.txt");
 /// Bundled entity blacklist, one entry per line (`resources/config.entity_blacklist.txt`).
-#[allow(dead_code)]
 pub const ENTITY_BLACKLIST_TXT: &str = include_str!("../resources/config.entity_blacklist.txt");
 
 /// Parsed prompts, loaded once.
@@ -98,7 +98,6 @@ pub fn avoid_entries() -> Vec<String> {
 /// Bundled for parity with the Python resources and reserved for the
 /// rare-word / lexical-avoidance signal port; not yet consumed by
 /// `measurements.rs`.
-#[allow(dead_code)]
 pub fn common_words() -> Vec<String> {
     lines(COMMON_WORDS_TXT)
 }
@@ -107,7 +106,6 @@ pub fn common_words() -> Vec<String> {
 ///
 /// Bundled for parity with the Python resources and reserved for
 /// proper-name suppression during phrase validation; not yet consumed.
-#[allow(dead_code)]
 pub fn entity_blacklist() -> Vec<String> {
     lines(ENTITY_BLACKLIST_TXT)
 }

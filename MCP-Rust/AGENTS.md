@@ -137,9 +137,8 @@ names in `scoring.rs` must match measurement keys in `measurements.rs`.
 1. Port prompt chunking and fingerprint merge for large corpora.
 2. Port rare-word and entity-blacklist filtering into `measurements.rs`.
 3. Port rolling chunk summaries, perplexity presets, and roster rotation.
-4. Add unit tests for `measurements`, `scoring`, `postprocess`, `spelling`, and
-   `filters`. Currently there are none; validation is CLI and JSON-RPC smoke
-   testing only.
+4. Expand the Rust regression suite, particularly scoring, postprocessing,
+ spelling, mocked LLM integration, and native MCP client interoperability.
 5. Consider a `validate` subcommand that checks a fingerprint against the
    semantics of `style_fingerprint_schema.json` (not embedded yet).
 6. Clear the remaining dead-code warnings by wiring helpers up or deleting them.

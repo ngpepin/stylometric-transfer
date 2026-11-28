@@ -8,7 +8,7 @@ use crate::llm::{chat_completions, parse_json_lenient, LlmConfig, Message};
 use crate::measurements::compute_measurements;
 use crate::resources;
 use crate::text;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 /// Options controlling a fingerprint run.
 #[derive(Debug, Clone)]
@@ -91,7 +91,8 @@ pub fn corpus_measurements(documents: &[Document], fiction: bool) -> Value {
     } else {
         QuoteMode::NonFiction
     };
-    let voice = filters::filter_author_voice(&joined, mode);
+    let (without_images, _) = filters::strip_base64_images(&joined);
+    let voice = filters::filter_author_voice(&without_images, mode);
     compute_measurements(&voice)
 }
 
@@ -109,7 +110,10 @@ fn build_fingerprint_prompt(
         .and_then(|g| g.get("schema_hint").cloned())
         .unwrap_or_else(|| json!({}));
     let schema_text = serde_json::to_string_pretty(&schema_hint).unwrap_or_default();
-    let user_template = resources::prompt("fingerprint", "user").unwrap_or("");
+    let user_template = resources::prompt_group("fingerprint")
+        .and_then(|group| group.get("user"))
+        .map(Value::to_string)
+        .unwrap_or_default();
 
     let titles: Vec<Value> = documents
         .iter()
@@ -141,36 +145,39 @@ fn scaffold_fingerprint(
 ) -> Value {
     let words: usize = documents.iter().map(|d| text::word_count(&d.text)).sum();
     json!({
-        "schema_version": "1.0.0",
-        "profile_id": options.profile_id,
-        "metadata": {
-            "author_name": options.author_name,
-            "generator": "stylometric-mcp (deterministic scaffold)",
-            "corpus": {
-                "document_count": documents.len(),
-                "size": {"words_est": words},
-                "documents": documents
-                    .iter()
-                    .map(|d| json!({"title": d.title, "words_est": text::word_count(&d.text)}))
-                    .collect::<Vec<_>>()
-            }
-        },
-        "measurements": measurements,
-        "targets": {},
-        "lexicon": {
-            "preferred_words": [],
-            "preferred_phrases": [],
-            "avoid_words": resources::avoid_entries()
-        },
-        "templates": {},
-        "controls": {
-            "do_not_imitate_living_author": true,
-            "copyright_sensitive": true,
-            "priority_order": ["meaning", "style", "fluency"]
-        },
-        "validators": {"weights": {}},
-        "derived_instructions": {}
-    })
+           "schema_version": "1.0.0",
+           "profile_id": options.profile_id,
+           "metadata": {
+               "author_name": options.author_name,
+    "author": {"name": options.author_name, "is_self": false},
+    "extraction": {"model": "deterministic-scaffold", "date": chrono::Utc::now().to_rfc3339(), "methods": ["deterministic measurements"], "confidence": "unassessed", "tunables_snapshot": resources::tunables()},
+               "generator": "stylometric-mcp (deterministic scaffold)",
+               "corpus": {
+                   "document_count": documents.len(),
+    "sampling": {"method": "full author-voice corpus measurements"},
+                   "size": {"words_est": words},
+                   "documents": documents
+                       .iter()
+    .map(|d| json!({"path": d.title, "title": d.title, "size": {"words_est": text::word_count(&d.text)}}))
+                       .collect::<Vec<_>>()
+               }
+           },
+           "measurements": measurements,
+           "targets": {},
+           "lexicon": {
+               "preferred_words": [],
+               "preferred_phrases": [],
+               "avoid_words": resources::avoid_entries()
+           },
+           "templates": {},
+           "controls": {
+               "do_not_imitate_living_author": true,
+               "copyright_sensitive": true,
+               "priority_order": ["meaning", "style", "fluency"]
+           },
+           "validators": {"weights": {}},
+           "derived_instructions": {}
+       })
 }
 
 /// Build a style fingerprint for `documents`.
@@ -196,45 +203,57 @@ pub fn build_fingerprint(
     let per_doc = options.excerpt_words.max(200) / documents.len().max(1);
     let mut parts: Vec<String> = Vec::new();
     for doc in documents {
-        let excerpt = representative_excerpt(&doc.text, per_doc);
+        let (without_images, _) = filters::strip_base64_images(&doc.text);
+        let mode = if fiction {
+            QuoteMode::Fiction
+        } else {
+            QuoteMode::NonFiction
+        };
+        let voice = filters::filter_author_voice(&without_images, mode);
+        let excerpt = representative_excerpt(&voice, per_doc);
         if !excerpt.is_empty() {
             parts.push(format!("### {}\n{}", doc.title, excerpt));
         }
     }
-    let excerpts = parts.join("\n\n");
-    let messages = build_fingerprint_prompt(options, documents, &measurements, &excerpts, fiction);
-
-    let completion = match chat_completions(config, &messages, None) {
-        Ok(completion) => completion,
-        Err(error) if options.allow_scaffold => {
-            eprintln!("warning: LLM call failed ({error}); using deterministic scaffold");
-            return Ok(scaffold_fingerprint(options, documents, &measurements));
-        }
-        Err(error) => return Err(error),
-    };
+    let completion =
+        match synthesize_batches(options, documents, &measurements, &parts, fiction, config) {
+            Ok(completion) => completion,
+            Err(error) if options.allow_scaffold => {
+                eprintln!("warning: LLM call failed ({error}); using deterministic scaffold");
+                return Ok(scaffold_fingerprint(options, documents, &measurements));
+            }
+            Err(error) => return Err(error),
+        };
     {
-        match parse_json_lenient(&completion.content) {
+        match Some(completion) {
             Some(mut value) if value.is_object() => {
                 if let Some(map) = value.as_object_mut() {
+                    let controls = map.entry("controls").or_insert_with(|| json!({}));
+                    if !controls.is_object() {
+                        *controls = json!({});
+                    }
+                    controls["do_not_imitate_living_author"] = json!(true);
+                    controls["copyright_sensitive"] = json!(true);
                     map.insert("measurements".to_string(), measurements.clone());
                     map.entry("schema_version")
                         .or_insert_with(|| json!("1.0.0"));
                     map.entry("profile_id")
                         .or_insert_with(|| json!(options.profile_id));
-                    let metadata = map
-                        .entry("metadata")
-                        .or_insert_with(|| json!({}));
+                    let metadata = map.entry("metadata").or_insert_with(|| json!({}));
                     if let Some(meta) = metadata.as_object_mut() {
                         meta.entry("author_name")
                             .or_insert_with(|| json!(options.author_name));
-                        meta.entry("extraction").or_insert_with(|| {
-                            json!({"tunables_snapshot": resources::tunables().clone()})
-                        });
+                        meta.entry("extraction").or_insert_with(
+                            || json!({"tunables_snapshot": resources::tunables().clone()}),
+                        );
                     }
                 }
                 Ok(value)
             }
             _ if options.allow_scaffold => {
+                eprintln!(
+                    "warning: LLM returned unusable fingerprint JSON; using deterministic scaffold"
+                );
                 Ok(scaffold_fingerprint(options, documents, &measurements))
             }
             _ => Err(
@@ -245,18 +264,92 @@ pub fn build_fingerprint(
     }
 }
 
-/// Collect a fingerprint's preferred/avoided vocabulary for prompts.
-pub fn lexicon_summary(fingerprint: &Value) -> Value {
-    let empty = Map::new();
-    let lexicon = fingerprint
-        .get("lexicon")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    let pick = |key: &str| -> Value { lexicon.get(key).cloned().unwrap_or_else(|| json!([])) };
-    json!({
-        "preferred_words": pick("preferred_words"),
-        "preferred_phrases": pick("preferred_phrases"),
-        "avoid_words": pick("avoid_words"),
-        "avoid_words_soft": pick("avoid_words_soft")
-    })
+/// Partition excerpts by estimated full prompt size, then merge partial profiles.
+/// Never silently drop excerpts when the configured budget is insufficient.
+fn synthesize_batches(
+    options: &FingerprintOptions,
+    documents: &[Document],
+    measurements: &Value,
+    parts: &[String],
+    fiction: bool,
+    config: &LlmConfig,
+) -> Result<Value, String> {
+    let budget = config.max_prompt_tokens as usize;
+    let prompt = |excerpt: &str| {
+        build_fingerprint_prompt(options, documents, measurements, excerpt, fiction)
+    };
+    if message_tokens(&prompt("")) >= budget {
+        return Err("Fingerprint prompt metadata and measurements exceed max_prompt_tokens; increase the configured budget".into());
+    }
+    let mut batches = Vec::new();
+    let mut current = String::new();
+    for part in parts {
+        for word in part.split_whitespace() {
+            let next = if current.is_empty() {
+                word.to_string()
+            } else {
+                format!("{current} {word}")
+            };
+            if message_tokens(&prompt(&next)) > budget {
+                if current.is_empty() {
+                    return Err("A fingerprint excerpt token exceeds the prompt budget".into());
+                }
+                batches.push(std::mem::take(&mut current));
+                current = word.to_string();
+                if message_tokens(&prompt(&current)) > budget {
+                    return Err("A fingerprint excerpt token exceeds the prompt budget".into());
+                }
+            } else {
+                current = next;
+            }
+        }
+        current.push_str("\n\n");
+    }
+    if !current.trim().is_empty() || batches.is_empty() {
+        batches.push(current.trim_end().to_string());
+    }
+    let request = |messages: &[Message]| -> Result<Value, String> {
+        if message_tokens(messages) > budget {
+            return Err("Fingerprint synthesis or merge exceeds max_prompt_tokens".into());
+        }
+        let completion = chat_completions(config, messages, None)?;
+        parse_json_lenient(&completion.content)
+            .filter(Value::is_object)
+            .ok_or_else(|| "LLM returned invalid fingerprint JSON object".into())
+    };
+    let mut merged = request(&prompt(&batches[0]))?;
+    for batch in batches.iter().skip(1) {
+        let mut next = request(&prompt(batch))?;
+        merged.as_object_mut().unwrap().remove("measurements");
+        next.as_object_mut().unwrap().remove("measurements");
+        let mut user = resources::prompt_group("merge")
+            .and_then(|g| g.get("user"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        user["schema_hint"] = resources::prompt_group("fingerprint")
+            .and_then(|g| g.get("schema_hint"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        user["measurements"] = measurements.clone();
+        user["fingerprint_a"] = merged;
+        user["fingerprint_b"] = next;
+        let messages = [
+            Message::system(
+                resources::prompt("merge", "system")
+                    .unwrap_or("Merge the two style fingerprints into one JSON object."),
+            ),
+            Message::user(user.to_string()),
+        ];
+        merged = request(&messages)?;
+    }
+    Ok(merged)
+}
+
+fn message_tokens(messages: &[Message]) -> usize {
+    text::estimate_tokens_for_messages(
+        &messages
+            .iter()
+            .map(|m| (m.role.clone(), m.content.clone()))
+            .collect::<Vec<_>>(),
+    )
 }

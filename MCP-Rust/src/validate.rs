@@ -1,0 +1,123 @@
+//! Validate the embedded fingerprint schema without external runtime dependencies.
+use once_cell::sync::Lazy;
+use serde_json::Value;
+
+static SCHEMA: Lazy<Value> = Lazy::new(|| {
+    serde_json::from_str(crate::resources::FINGERPRINT_SCHEMA_JSON)
+        .expect("valid embedded fingerprint schema")
+});
+
+pub fn validate(value: &Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    check(value, &SCHEMA, "$", &mut errors);
+    for key in ["do_not_imitate_living_author", "copyright_sensitive"] {
+        if value["controls"][key].as_bool() != Some(true) {
+            errors.push(format!("$.controls.{key}: must be true"));
+        }
+    }
+    errors
+}
+
+fn matches_type(value: &Value, kind: &str) -> bool {
+    match kind {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        "number" => value.is_number(),
+        "integer" => {
+            value.as_i64().is_some()
+                || value.as_u64().is_some()
+                || value.as_f64().is_some_and(|n| n.fract() == 0.0)
+        }
+        _ => false,
+    }
+}
+
+fn check(value: &Value, schema: &Value, path: &str, errors: &mut Vec<String>) {
+    if let Some(reference) = schema["$ref"].as_str() {
+        match reference.strip_prefix('#').and_then(|p| SCHEMA.pointer(p)) {
+            Some(target) => check(value, target, path, errors),
+            None => errors.push(format!("{path}: unresolved schema reference {reference}")),
+        }
+        return;
+    }
+    let kind = &schema["type"];
+    if !kind.is_null() {
+        let valid = kind.as_str().is_some_and(|k| matches_type(value, k))
+            || kind.as_array().is_some_and(|a| {
+                a.iter()
+                    .any(|k| k.as_str().is_some_and(|k| matches_type(value, k)))
+            });
+        if !valid {
+            errors.push(format!("{path}: expected type {kind}"));
+            return;
+        }
+    }
+    if let Some(choices) = schema["enum"].as_array() {
+        if !choices.contains(value) {
+            errors.push(format!("{path}: value outside allowed enum"));
+        }
+    }
+    if let Some(number) = value.as_f64() {
+        if schema["minimum"].as_f64().is_some_and(|n| number < n) {
+            errors.push(format!("{path}: below minimum"));
+        }
+        if schema["maximum"].as_f64().is_some_and(|n| number > n) {
+            errors.push(format!("{path}: above maximum"));
+        }
+    }
+    if let (Some(s), Some(pattern)) = (value.as_str(), schema["pattern"].as_str()) {
+        match regex::Regex::new(pattern) {
+            Ok(re) if re.is_match(s) => {}
+            _ => errors.push(format!("{path}: does not match pattern {pattern}")),
+        }
+    }
+    if let Some(object) = value.as_object() {
+        if let Some(required) = schema["required"].as_array() {
+            for key in required.iter().filter_map(Value::as_str) {
+                if !object.contains_key(key) {
+                    errors.push(format!("{path}.{key}: required property missing"));
+                }
+            }
+        }
+        for (key, item) in object {
+            if let Some(property) = schema["properties"].get(key) {
+                check(item, property, &format!("{path}.{key}"), errors);
+            } else if schema["additionalProperties"] == Value::Bool(false) {
+                errors.push(format!("{path}.{key}: additional property not allowed"));
+            } else if schema["additionalProperties"].is_object() {
+                check(
+                    item,
+                    &schema["additionalProperties"],
+                    &format!("{path}.{key}"),
+                    errors,
+                );
+            }
+        }
+    }
+    if let Some(items) = value.as_array() {
+        if schema["items"].is_object() {
+            for (index, item) in items.iter().enumerate() {
+                check(item, &schema["items"], &format!("{path}[{index}]"), errors);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn rejects_invalid_fields() {
+        let errors = validate(
+            &json!({"schema_version":"bad","profile_id":123,"measurements":{"sentence":{"length_words":{"histogram_p":[1.5]}}},"controls":{"copyright_sensitive":false}}),
+        );
+        assert!(errors.iter().any(|e| e.contains("schema_version")));
+        assert!(errors.iter().any(|e| e.contains("profile_id")));
+        assert!(errors.iter().any(|e| e.contains("histogram_p[0]")));
+        assert!(errors.iter().any(|e| e.contains("copyright_sensitive")));
+    }
+}
