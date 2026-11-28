@@ -194,3 +194,12 @@ GUIDs are validated (alphanumeric, `-`, `_`, max 64 chars) to prevent path escap
 
 PolyForm Noncommercial 1.0.0 (matches the parent project).
 
+
+## Additional CLI controls
+
+- `validate --fingerprint FILE`: validate against the embedded fingerprint schema and required safeguards; returns JSON and a nonzero exit code on invalid input.
+- `apply --perplexity LEVEL`: select default, low, medium, high or extreme variation guidance.
+- `apply --roster-model MODEL --roster-model MODEL`: rotate model IDs using the configured endpoint. Optional `--roster-seed N` shuffles each roster cycle reproducibly. MCP apply accepts `perplexity`, `roster` and `roster_seed`.
+- Rolling context uses an extractive tail of the preceding input chunk, not an unverified generated summary.
+
+The Rust implementation does not yet reproduce every Python variance-controller or lexical-ranking heuristic. See AGENTS.md section 7 for verification status and remaining limitations.

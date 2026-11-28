@@ -1,28 +1,63 @@
 # stylometric-transfer
 
-> **Stylometric profiling + controllable author-style transfer for personal writing**
+> Interpretable stylometric profiling and controlled style transfer, available as Python tools and a standalone Rust MCP server.
 
-`stylometric-transfer` constructs an explicit, interpretable **stylometric style profile** from an author’s corpus, then applies that profile to rewrite or generate new text in the same voice.
+`stylometric-transfer` turns a corpus of writing into an explicit, editable JSON style fingerprint. It combines deterministic linguistic measurements with LLM-assisted synthesis and rewriting, so users can apply consistent writing styles to new documents while preserving meaning and inspecting deviations from the intended style.
 
-In practical terms, the system enables an LLM to apply a specified writing style to any text input. It performs stylometric profiling and humanization on writing samples, then uses constraint-guided author-style transfer for a target document. A style "fingerprint" is built from the writing corpus using classic stylometric measurements and graph structure, and that fingerprint is applied via an LLM to rewrite any text.
+Unlike model fine-tuning or opaque embedding-based approaches, the fingerprint is a versionable artifact containing measurable style characteristics, targets, lexical preferences, rhetorical templates and rewrite constraints. It can be inspected, revised, reused and compared across documents.
 
-Unlike fine-tuning or opaque embeddings, the system uses an **explicit, versionable JSON style model** that can be inspected, edited, audited, and reused.
-A **humanization-aware conflict-resolution layer** integrates humanizer guidelines directly into the rewrite step, without violating the fingerprint’s style constraints.
+## Choose an implementation
 
-This repository includes:
-- `fingerprint_style.py`: extracts a **style fingerprint (stylometric profile)** from a writing archive
-- `apply_fingerprint.py`: rewrites Markdown to match the fingerprint
-- `fingerprint_api.py`: local HTTP API exposing `make`, `apply`, `rate`, and `similarity` methods
-- `fingerprint_api_harness.py`: GUI demo harness for calling API endpoints
-- `show_fingerprint.py`: generates a standalone HTML dashboard for a fingerprint JSON
-- `common.py`: shared path/config/store/probability helpers used across entry points
-- `prompts.json`: externalized prompt templates used by both scripts (edit here to adjust behaviour)
-- `api/swagger/openapi.yaml` and `api/swagger/openapi.json`: API specifications
-- `scripts/`: bash wrappers for invoking the Python entry points (including `fingerprint_api_harness.sh`)
+| | Python implementation (repository root) | Rust implementation (`MCP-Rust/`) |
+| --- | --- | --- |
+| Primary use | Corpus analysis, research, document processing and configurable workflows | Agent integration, portable deployment and fast local processing |
+| Interfaces | Python CLI, local REST API, GUI harness and HTML visualization | Standalone CLI and Model Context Protocol (MCP) server over stdio or local HTTP |
+| Configuration | External JSON configuration, prompts and linguistic resources | Embedded style resources; optional external LLM connection configuration |
+| Runtime | Python and its dependencies | Compiled Rust executable; no Python runtime dependency |
+| Feature coverage | Established reference implementation | Core pipeline implemented; some Python-specific heuristics and workflows remain outstanding |
+| Architecture | [Python architecture](ARCHITECTURE.md) | [Rust architecture](MCP-Rust/ARCHITECTURE.md) |
 
-Further details are available in `Article-Teaching-Machines-to-Write-Like-You.md` and `Research-Paper.md`.
+Both implementations follow the same conceptual workflow: measure a corpus, synthesize a JSON fingerprint, apply the fingerprint to new text, and score the resulting style compliance. Exact feature and output parity is not assumed.
 
-Comments/contributions are encouraged and appreciated.
+### Python: start here for research and configurable workflows
+
+- [`fingerprint_style.py`](fingerprint_style.py): extract a fingerprint from a writing corpus.
+- [`apply_fingerprint.py`](apply_fingerprint.py): rewrite Markdown under explicit style constraints.
+- [`fingerprint_api.py`](fingerprint_api.py): local REST endpoints for fingerprint creation, application, rating and similarity.
+- [`fingerprint_api_harness.py`](fingerprint_api_harness.py): interactive API demonstration and testing.
+- [`show_fingerprint.py`](show_fingerprint.py): standalone HTML fingerprint visualization.
+- [`prompts.json`](prompts.json), `config.*` and `scripts/`: editable prompts, linguistic resources, tunables and launchers.
+
+For installation, configuration and usage, continue with the Python reference sections below.
+
+### Rust MCP: start here for agent integration
+
+[`MCP-Rust/`](MCP-Rust/) contains `stylometric-mcp`, an independently runnable Rust implementation intended for MCP clients such as Hermes and OpenClaw. Its five MCP tools are `fingerprint`, `apply`, `rate`, `similarity` and `get_fingerprint`. It also provides direct fingerprinting, rewriting and schema-validation commands.
+
+From the repository root, build and inspect the server:
+
+```bash
+cargo build --manifest-path MCP-Rust/Cargo.toml --release
+./MCP-Rust/target/release/stylometric-mcp tools
+```
+
+An OpenAI-compatible LLM endpoint is required for normal fingerprint synthesis and rewriting; deterministic rating and similarity do not require inference. The Rust executable embeds prompts, tunables, spelling rules and lexical resources rather than depending on the Python source tree at runtime.
+
+On the November 27, 2026 synthetic benchmark, the expanded Rust implementation achieved 3.17x faster cold CLI rating and 4.30x faster persistent MCP rating than Python compliance scoring, with identical scores on that fixture. These figures exclude LLM inference and do not establish universal performance or feature parity.
+
+### Documentation map
+
+| Document | Scope |
+| --- | --- |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Python architecture, pipeline, configuration and interfaces |
+| [MCP-Rust/README.md](MCP-Rust/README.md) | Rust build, CLI, MCP tools and configuration |
+| [MCP-Rust/ARCHITECTURE.md](MCP-Rust/ARCHITECTURE.md) | Rust internals and implementation differences |
+| [MCP-Rust/WALKTHROUGH.md](MCP-Rust/WALKTHROUGH.md) | Step-by-step Hermes integration |
+| [MCP-Rust/BENCHMARKS.md](MCP-Rust/BENCHMARKS.md) | Reproducible performance comparisons and limitations |
+| [MCP-Rust/AGENTS.md](MCP-Rust/AGENTS.md) | Rust development guidance and remaining parity gaps |
+| [API specification](api/swagger/openapi.yaml) | Python REST API contract |
+
+Comments and contributions are welcome.
 
 ---
 ## License
@@ -51,7 +86,7 @@ For commercial use, contact the author to discuss potential participation and/or
 - [Overview](#overview)
 - [Concepts & Terminology](#concepts--terminology)
 - [Features](#features)
-- [Architecture](#architecture)
+- [Python architecture](#python-architecture)
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Usage](#usage)
@@ -124,6 +159,8 @@ In research terms, the system performs:
 
 ## Features
 
+The detailed features, installation, configuration, usage and testing sections that follow document the Python reference implementation unless explicitly stated otherwise. Rust-specific instructions are maintained in [MCP-Rust/README.md](MCP-Rust/README.md).
+
 - Accepts `.zip` / `.tar*` archives of writing corpora
 - Reads `.txt`, `.md`, `.rst`, `.html`, `.docx` (via `python-docx`)
 - Computes statistical measurements locally:
@@ -159,7 +196,9 @@ In research terms, the system performs:
 
 ---
 
-## Architecture
+## Python architecture
+
+The diagram below describes the Python implementation only. See [ARCHITECTURE.md](ARCHITECTURE.md) for the detailed Python design and [MCP-Rust/ARCHITECTURE.md](MCP-Rust/ARCHITECTURE.md) for the independent Rust architecture.
 
 ```
 corpus.tar.gz

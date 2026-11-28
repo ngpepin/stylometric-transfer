@@ -95,17 +95,14 @@ pub fn avoid_entries() -> Vec<String> {
 
 /// Embedded common-word list (`word` or `word <zipf>`).
 ///
-/// Bundled for parity with the Python resources and reserved for the
-/// rare-word / lexical-avoidance signal port; not yet consumed by
-/// `measurements.rs`.
+/// Used by measurements for lexical-avoidance signals.
 pub fn common_words() -> Vec<String> {
     lines(COMMON_WORDS_TXT)
 }
 
 /// Embedded entity blacklist entries.
 ///
-/// Bundled for parity with the Python resources and reserved for
-/// proper-name suppression during phrase validation; not yet consumed.
+/// Used by measurements for proper-name suppression.
 pub fn entity_blacklist() -> Vec<String> {
     lines(ENTITY_BLACKLIST_TXT)
 }

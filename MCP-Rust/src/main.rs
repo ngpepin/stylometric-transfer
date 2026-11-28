@@ -9,6 +9,8 @@ mod apply;
 mod filters;
 mod fingerprint;
 mod headings;
+#[cfg(test)]
+mod integration_tests;
 mod llm;
 mod mcp;
 mod measurements;
@@ -19,6 +21,7 @@ mod spelling;
 mod store;
 mod text;
 mod validate;
+mod variance;
 
 use std::path::PathBuf;
 

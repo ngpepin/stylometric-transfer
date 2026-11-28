@@ -54,16 +54,15 @@ pub struct ApplyOptions {
 }
 
 fn roster_indices(size: usize, count: usize, seed: Option<u64>) -> Vec<usize> {
-    use rand::{seq::SliceRandom, SeedableRng};
     if size == 0 {
         return Vec::new();
     }
-    let mut rng = seed.map(rand::rngs::StdRng::seed_from_u64);
+    let mut rng = seed.map(crate::variance::PythonRandom::new);
     let mut result = Vec::with_capacity(count);
     while result.len() < count {
         let mut cycle: Vec<usize> = (0..size).collect();
         if let Some(rng) = &mut rng {
-            cycle.shuffle(rng);
+            rng.shuffle(&mut cycle);
         }
         result.extend(cycle);
     }
@@ -248,13 +247,20 @@ pub fn apply_fingerprint(
         .as_u64()
         .unwrap_or(1) as usize;
     let estimate = text::estimate_tokens(&masked);
-    let budget = if level == "default" {
-        max_tokens
-    } else {
-        max_tokens.min(estimate.div_ceil(min_chunks.max(1)).max(512))
-    };
-    let chunks = chunk_text(&masked, budget.max(512));
     let roster = config.model_roster(&options.roster)?;
+    let tunables = resources::tunables();
+    let controller = &tunables["humanization_controller"];
+    let variance = &tunables["humanizer_variance"];
+    let factor = crate::variance::factor(fingerprint, &tunables["chunking"]["variance_aware"]);
+    let budget = ((max_tokens as f64 * factor) as usize).max(200);
+    let perturbing = controller["enabled"].as_bool() == Some(true)
+        || variance["enabled"].as_bool() == Some(true);
+    let budget = if perturbing {
+        budget.min(estimate.div_ceil(min_chunks.max(1)).max(200))
+    } else {
+        budget
+    };
+    let chunks = chunk_text(&masked, budget);
     let indices = roster_indices(roster.len(), chunks.len(), options.roster_seed);
     let summary_enabled = resources::tunable(&["chunking", "chunk_summary", "enabled"])
         .and_then(Value::as_bool)
@@ -276,12 +282,30 @@ pub fn apply_fingerprint(
         let config = &roster[indices[index]];
         model_trace.push(config.model.clone());
         let measurements = compute_measurements(chunk);
+        let (chunk_fp, overlay) = crate::variance::overlay(
+            fingerprint,
+            controller,
+            &profile["humanization_controller"],
+            index + 1,
+            None,
+        );
+        let mut feedback = Value::Null;
         let mut attempt = 0u32;
         let mut best_text = chunk.clone();
         let mut best_score = -1.0_f64;
         let mut best_deviations = Vec::new();
         loop {
-            let mut messages = build_apply_prompt(fingerprint, &measurements, chunk, options);
+            let mut messages = build_apply_prompt(&chunk_fp, &measurements, chunk, options);
+            if !overlay.is_null() {
+                messages[1]
+                    .content
+                    .push_str(&format!("\nCONTROLLER_OVERLAY:\n{overlay}"));
+            }
+            if !feedback.is_null() {
+                messages[1]
+                    .content
+                    .push_str(&format!("\nCONTROLLER_FEEDBACK:\n{feedback}"));
+            }
             messages[1].content.push_str(&format!(
                 "\n\nVARIATION_PROFILE (meaning preservation takes precedence): {}",
                 profile
@@ -299,12 +323,31 @@ pub fn apply_fingerprint(
             }
             let value = parse_json_lenient(&completion.content)
                 .ok_or_else(|| "LLM returned invalid rewrite JSON".to_string())?;
-            let candidate = extract_markdown(&value)?;
+            let mut candidate = extract_markdown(&value)?;
             if candidate.trim().is_empty() && !chunk.trim().is_empty() {
                 return Err("LLM returned an empty rewrite for non-empty input".to_string());
             }
             validate_placeholders(chunk, &candidate, &masks)?;
-            let score = compute_style_compliance(fingerprint, &candidate)
+            let mut variance_ops = Vec::new();
+            if variance["enabled"].as_bool() == Some(true) {
+                let seed = variance["seed"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .wrapping_add(index as u64 + 1);
+                let rate = profile["humanizer_variance"]["max_ops_per_1000w"]
+                    .as_f64()
+                    .or_else(|| variance["max_ops_per_1000w"].as_f64())
+                    .unwrap_or(0.0);
+                (candidate, variance_ops) =
+                    crate::variance::perturb(&candidate, seed, rate, &variance["allowed_ops"]);
+                validate_placeholders(chunk, &candidate, &masks)?;
+            }
+            feedback = if controller["feedback_enabled"].as_bool() == Some(true) {
+                crate::variance::feedback(&overlay, &candidate, controller)
+            } else {
+                Value::Null
+            };
+            let score = compute_style_compliance(&chunk_fp, &candidate)
                 .get("score")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
@@ -316,9 +359,14 @@ pub fn apply_fingerprint(
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
+                for op in variance_ops {
+                    best_deviations.push(json!({"rule_or_field":"tunables.humanizer_variance","reason":"Bounded deterministic variation","operation":op}));
+                }
             }
             attempt += 1;
-            if score >= resources::tunable_f64(&["style_retry", "threshold"], 0.59)
+            if (score >= resources::tunable_f64(&["style_retry", "threshold"], 0.59)
+                && (feedback.is_null()
+                    || attempt > controller["max_feedback_retries"].as_u64().unwrap_or(3) as u32))
                 || attempt > retries
             {
                 break;

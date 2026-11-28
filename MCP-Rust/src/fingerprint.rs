@@ -93,7 +93,10 @@ pub fn corpus_measurements(documents: &[Document], fiction: bool) -> Value {
     };
     let (without_images, _) = filters::strip_base64_images(&joined);
     let voice = filters::filter_author_voice(&without_images, mode);
-    compute_measurements(&voice)
+    let mut measurements = compute_measurements(&voice);
+    measurements["humanization_baseline"] =
+        crate::variance::baseline(&voice, &resources::tunables()["humanization_baseline"]);
+    measurements
 }
 
 /// Build the synthesis prompt from the embedded template.
@@ -109,7 +112,7 @@ fn build_fingerprint_prompt(
     let schema_hint = resources::prompt_group("fingerprint")
         .and_then(|g| g.get("schema_hint").cloned())
         .unwrap_or_else(|| json!({}));
-    let schema_text = serde_json::to_string_pretty(&schema_hint).unwrap_or_default();
+    let schema_text = schema_hint.to_string();
     let user_template = resources::prompt_group("fingerprint")
         .and_then(|group| group.get("user"))
         .map(Value::to_string)
@@ -119,8 +122,7 @@ fn build_fingerprint_prompt(
         .iter()
         .map(|d| json!({"title": d.title, "words_est": text::word_count(&d.text)}))
         .collect();
-    let measurements_text =
-        serde_json::to_string_pretty(measurements).unwrap_or_else(|_| "{}".to_string());
+    let measurements_text = measurements.to_string();
 
     let user = format!(
         "{template}\n\nPROFILE_ID: {profile}\nAUTHOR_NAME: {author}\nFICTION: {fiction}\n\nDOCUMENTS:\n{docs}\n\nMEASUREMENTS (verbatim, do not alter):\n{measurements}\n\nGLOBAL_AVOID:\n{avoid}\n\nEXCERPTS:\n{excerpts}\n\nSCHEMA_HINT:\n{schema}",
@@ -128,7 +130,7 @@ fn build_fingerprint_prompt(
         profile = options.profile_id,
         author = options.author_name,
         fiction = if fiction { "true" } else { "false" },
-        docs = serde_json::to_string_pretty(&titles).unwrap_or_default(),
+ docs = json!(titles),
         measurements = measurements_text,
         avoid = serde_json::to_string(&resources::avoid_json()).unwrap_or_default(),
         excerpts = excerpts,
@@ -198,9 +200,10 @@ pub fn build_fingerprint(
         .collect::<Vec<_>>()
         .join("\n\n");
     let fiction = is_fiction(&corpus, options.fiction);
-    let measurements = corpus_measurements(documents, fiction);
+    let mut measurements = corpus_measurements(documents, fiction);
+    rank_lexical_candidates(&mut measurements, config)?;
 
-    let per_doc = options.excerpt_words.max(200) / documents.len().max(1);
+    let per_doc = (options.excerpt_words.max(200) / documents.len().max(1)).max(1);
     let mut parts: Vec<String> = Vec::new();
     for doc in documents {
         let (without_images, _) = filters::strip_base64_images(&doc.text);
@@ -266,7 +269,7 @@ pub fn build_fingerprint(
 
 /// Partition excerpts by estimated full prompt size, then merge partial profiles.
 /// Never silently drop excerpts when the configured budget is insufficient.
-fn synthesize_batches(
+pub(crate) fn synthesize_batches(
     options: &FingerprintOptions,
     documents: &[Document],
     measurements: &Value,
@@ -281,6 +284,7 @@ fn synthesize_batches(
     if message_tokens(&prompt("")) >= budget {
         return Err("Fingerprint prompt metadata and measurements exceed max_prompt_tokens; increase the configured budget".into());
     }
+    let base_tokens = message_tokens(&prompt(""));
     let mut batches = Vec::new();
     let mut current = String::new();
     for part in parts {
@@ -290,13 +294,13 @@ fn synthesize_batches(
             } else {
                 format!("{current} {word}")
             };
-            if message_tokens(&prompt(&next)) > budget {
+            if base_tokens + text::estimate_tokens(&next) + 2 > budget {
                 if current.is_empty() {
                     return Err("A fingerprint excerpt token exceeds the prompt budget".into());
                 }
                 batches.push(std::mem::take(&mut current));
                 current = word.to_string();
-                if message_tokens(&prompt(&current)) > budget {
+                if base_tokens + text::estimate_tokens(&current) + 2 > budget {
                     return Err("A fingerprint excerpt token exceeds the prompt budget".into());
                 }
             } else {
@@ -343,6 +347,73 @@ fn synthesize_batches(
         merged = request(&messages)?;
     }
     Ok(merged)
+}
+
+fn rank_lexical_candidates(measurements: &mut Value, config: &LlmConfig) -> Result<(), String> {
+    let mut phrases = Vec::new();
+    for (key, ngram) in [("bigrams_top", 2), ("trigrams_top", 3)] {
+        if let Some(items) = measurements["common_phrases"][key].as_array() {
+            for item in items {
+                phrases.push(json!({"phrase":item["phrase"],"count":item["count"],"ngram":ngram}));
+            }
+        }
+    }
+    if phrases.is_empty() || config.max_prompt_tokens < 100 {
+        return Ok(());
+    }
+    let Some(group) = resources::prompt_group("validate_phrases") else {
+        return Ok(());
+    };
+    let mut user = group["user"].clone();
+    user["phrases"] = json!(phrases);
+    user["rare_word_candidates"] = measurements["lexical_signals"]["rare_words"].clone();
+    let messages = [
+        Message::system(group["system"].as_str().unwrap_or_default()),
+        Message::user(user.to_string()),
+    ];
+    if message_tokens(&messages) > config.max_prompt_tokens as usize {
+        return Err("Lexical validation exceeds prompt budget".into());
+    }
+    let response = chat_completions(config, &messages, None)?;
+    let result = parse_json_lenient(&response.content).ok_or("Invalid lexical validation JSON")?;
+    if let Some(ranked) = result["ranked_rare_words"].as_array() {
+        if let Some(items) = measurements["lexical_signals"]["rare_words"].as_array_mut() {
+            let mut ordered = Vec::new();
+            for word in ranked.iter().filter_map(Value::as_str) {
+                if let Some(index) = items
+                    .iter()
+                    .position(|item| item["word"].as_str() == Some(word))
+                {
+                    ordered.push(items.remove(index));
+                }
+            }
+            ordered.append(items);
+            *items = ordered;
+        }
+    }
+    for (key, ngram) in [("bigrams_top", 2), ("trigrams_top", 3)] {
+        if let Some(items) = measurements["common_phrases"][key].as_array_mut() {
+            items.retain(|item| {
+                let dropped = result["decisions"].as_array().is_some_and(|decisions| {
+                    decisions.iter().any(|d| {
+                        d["phrase"] == item["phrase"]
+                            && d["ngram"] == ngram
+                            && d["decision"] == "drop"
+                    })
+                });
+                let ranked_out = result["ranked_phrases"]
+                    .as_array()
+                    .filter(|v| !v.is_empty())
+                    .is_some_and(|v| {
+                        !v.iter()
+                            .take((v.len() / 2).max(1))
+                            .any(|p| p == &item["phrase"])
+                    });
+                !dropped && !ranked_out
+            });
+        }
+    }
+    Ok(())
 }
 
 fn message_tokens(messages: &[Message]) -> usize {

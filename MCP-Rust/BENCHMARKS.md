@@ -33,3 +33,7 @@ python3 MCP-Rust/benchmark.py --runs 15
 The development-only benchmark generates a deterministic corpus and reference, checks scoring parity, and reports raw timings. It is not a Rust runtime dependency. New runs use the same reference for both Rust modes. These historical figures predate subsequent feature work; rerun before making new performance claims.
 
 A second baseline run using the checked-in script and identical references for all three scoring paths returned 109.699 ms Python, 26.286 ms cold Rust, and 23.755 ms persistent Rust (4.17x and 4.62x). All three scores matched exactly. Full raw timings and hashes: `benchmarks/2026-11-27-baseline.json`.
+
+## Expanded Rust implementation
+
+The final feature-port benchmark measured 113.644 ms Python compliance, 35.859 ms cold Rust rate, and 26.452 ms persistent Rust rate: 3.17x cold and 4.30x persistent. The compliance score remained exactly 0.9300678619271098 across all three paths. Binary size: 5,273,384 bytes. The added lexical inventories and entity filtering introduce additional work. The earlier baseline is retained for comparison, not as a claim about the expanded build. Raw data: `benchmarks/2026-11-27-updated.json`.
