@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 /// MCP protocol revision implemented by this server.
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
+/// Revisions accepted during initialization; other requests receive the default revision.
 const SUPPORTED_PROTOCOLS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 /// Server name reported during `initialize`.
 pub const SERVER_NAME: &str = "stylometric-mcp";
@@ -33,10 +34,12 @@ pub fn resolve_store_dir() -> PathBuf {
     }
 }
 
+/// Extract an owned string from optional JSON tool arguments.
 fn arg_str(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
+/// Extract an optional Boolean without coercing other JSON types.
 fn arg_bool(args: &Value, key: &str) -> Option<bool> {
     args.get(key).and_then(Value::as_bool)
 }
@@ -284,6 +287,7 @@ pub fn call_tool(name: &str, args: &Value, config: &LlmConfig) -> Result<Value, 
     }
 }
 
+/// Construct a JSON-RPC protocol error, distinct from an MCP tool execution error.
 fn error_response(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
@@ -302,6 +306,7 @@ pub fn handle_request(request: &Value, config: &LlmConfig) -> Option<Value> {
         return Some(error_response(&Value::Null, -32600, "invalid request"));
     }
     let method = method.unwrap();
+    // Valid notifications do not receive a JSON-RPC response.
     if id.is_none() {
         return None;
     }
@@ -337,6 +342,7 @@ pub fn handle_request(request: &Value, config: &LlmConfig) -> Option<Value> {
                     "tool arguments must be an object",
                 ));
             }
+            // Application failures are reported within the MCP result envelope.
             match call_tool(name, arguments, config) {
                 Ok(value) => Ok(json!({
                 "content": [{"type": "text", "text": value.to_string()}],
@@ -421,6 +427,7 @@ pub fn serve_stdio(config: &LlmConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Locate the byte immediately following the HTTP header terminator.
 fn find_header_end(buffer: &[u8]) -> Option<usize> {
     buffer
         .windows(4)
@@ -428,6 +435,7 @@ fn find_header_end(buffer: &[u8]) -> Option<usize> {
         .map(|pos| pos + 4)
 }
 
+/// Retrieve a header value using a case-insensitive field-name comparison.
 fn header_value(head: &str, name: &str) -> Option<String> {
     for line in head.lines() {
         if let Some((key, value)) = line.split_once(':') {
@@ -439,6 +447,7 @@ fn header_value(head: &str, name: &str) -> Option<String> {
     None
 }
 
+/// Read one Content-Length-delimited request and return a JSON-RPC response.
 fn handle_http_connection(stream: &mut TcpStream, config: &LlmConfig) -> Result<(), String> {
     let mut buffer: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];

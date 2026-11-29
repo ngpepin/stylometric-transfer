@@ -50,6 +50,7 @@ CONFIG:
   in the binary; nothing is read from the Python tree at runtime.
 ";
 
+/// Advance the argument cursor and require a value after the current flag.
 fn next_value(args: &[String], index: &mut usize) -> Result<String, String> {
     *index += 1;
     args.get(*index)
@@ -57,6 +58,7 @@ fn next_value(args: &[String], index: &mut usize) -> Result<String, String> {
         .ok_or_else(|| "missing value for flag".to_string())
 }
 
+/// Detect a standalone command-line switch.
 fn flag_present(args: &[String], name: &str) -> bool {
     args.iter().any(|arg| arg == name)
 }
@@ -87,6 +89,7 @@ fn load_config(args: &[String]) -> Result<llm::LlmConfig, String> {
     }
 }
 
+/// Resolve input and optional output paths, then read the UTF-8 input document.
 fn read_input(args: &[String]) -> Result<(String, Option<PathBuf>), String> {
     let mut input: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
@@ -105,6 +108,7 @@ fn read_input(args: &[String]) -> Result<(String, Option<PathBuf>), String> {
     Ok((content, out))
 }
 
+/// Write the requested artifact to a file or standard output.
 fn write_output(out: Option<PathBuf>, content: &str) -> Result<(), String> {
     match out {
         Some(path) => std::fs::write(&path, content)
@@ -116,6 +120,7 @@ fn write_output(out: Option<PathBuf>, content: &str) -> Result<(), String> {
     }
 }
 
+/// Translate CLI profiling arguments into the shared fingerprint pipeline.
 fn run_fingerprint(args: &[String], config: &llm::LlmConfig) -> Result<(), String> {
     let (body, out) = read_input(args)?;
     let mut title = "corpus".to_string();
@@ -164,6 +169,7 @@ fn run_fingerprint(args: &[String], config: &llm::LlmConfig) -> Result<(), Strin
     )
 }
 
+/// Load a fingerprint and translate CLI rewrite options into the shared apply pipeline.
 fn run_apply(args: &[String], config: &llm::LlmConfig) -> Result<(), String> {
     let (markdown, out) = read_input(args)?;
     let mut fingerprint_path: Option<PathBuf> = None;
@@ -239,6 +245,7 @@ fn run_apply(args: &[String], config: &llm::LlmConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Dispatch CLI commands and propagate errors to the process entry point.
 fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
         return Err("missing command (try --help)".to_string());
@@ -254,6 +261,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         _ => {}
     }
+    // Schema validation is local and does not require an LLM configuration.
     if args[0] == "validate" {
         let index = args
             .iter()

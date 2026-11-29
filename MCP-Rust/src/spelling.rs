@@ -379,6 +379,7 @@ pub fn normalize_text_spelling(token: &str, rules: &SpellingRules) -> String {
     }
 }
 
+/// Infer likely verb usage from adjacent auxiliaries and complement tokens.
 fn probable_verb(prev: &str, next: &str) -> bool {
     let p = prev.to_lowercase();
     let n = next.to_lowercase();
@@ -410,6 +411,7 @@ fn probable_verb(prev: &str, next: &str) -> bool {
     AUX.contains(&p.as_str()) || matches!(n.as_str(), "to" | "me" | "him" | "her" | "them" | "it")
 }
 
+/// Infer likely noun usage from determiners, possessives and following prepositions.
 fn probable_noun(prev: &str, next: &str) -> bool {
     let p = prev.to_lowercase();
     const DET: &[&str] = &[
@@ -422,6 +424,7 @@ fn probable_noun(prev: &str, next: &str) -> bool {
     matches!(next.to_lowercase().as_str(), "of" | "for" | "in" | "on")
 }
 
+/// Preserve the original spelling when noun/verb heuristics cannot resolve the form.
 fn normalize_practise_license(word: &str, prev: &str, next: &str) -> (String, bool) {
     let lower = word.to_lowercase();
     if lower == "practice" || lower == "practise" {
@@ -445,6 +448,7 @@ fn normalize_practise_license(word: &str, prev: &str, next: &str) -> (String, bo
     (word.to_string(), false)
 }
 
+/// Search a bounded token neighbourhood for contextual spelling-rule markers.
 fn context_has(tokens: &[String], idx: usize, keywords: &[String], window: usize) -> bool {
     if keywords.is_empty() {
         return false;
@@ -556,6 +560,7 @@ fn spelling_replacement(
         }
         out
     };
+    // Context-specific decisions take precedence over general variant mappings.
     for rule in context_rules {
         if !rule.variants.contains(&lower) {
             continue;
@@ -621,6 +626,7 @@ pub fn enforce_local_spelling(text: &str, locale: &str, rules: &SpellingRules) -
     let mut last = 0usize;
     let mut replacements = 0usize;
     for (idx, (start, end, word)) in matches.iter().enumerate() {
+        // Copy intervening punctuation and whitespace without modifying them.
         out.push_str(&text[last..*start]);
         last = *end;
         if should_skip_spelling(
