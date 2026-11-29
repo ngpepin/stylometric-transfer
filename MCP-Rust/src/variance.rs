@@ -9,6 +9,7 @@ pub struct PythonRandom {
     index: usize,
 }
 impl PythonRandom {
+    /// Initialize MT19937 using the CPython integer-seed expansion algorithm.
     pub fn new(seed: u64) -> Self {
         let mut state = [0u32; 624];
         state[0] = 19650218;
@@ -17,6 +18,7 @@ impl PythonRandom {
                 .wrapping_mul(state[i - 1] ^ (state[i - 1] >> 30))
                 .wrapping_add(i as u32);
         }
+        // Expand the integer into little-endian 32-bit seed words.
         let keys = [seed as u32, (seed >> 32) as u32];
         let n = if keys[1] == 0 { 1 } else { 2 };
         let (mut i, mut j) = (1, 0);
@@ -46,6 +48,7 @@ impl PythonRandom {
         state[0] = 0x80000000;
         Self { state, index: 624 }
     }
+    /// Refresh the state when exhausted and temper the next 32-bit output.
     fn next(&mut self) -> u32 {
         if self.index == 624 {
             for i in 0..624 {
@@ -63,6 +66,7 @@ impl PythonRandom {
         y ^= (y << 15) & 0xefc60000;
         y ^ (y >> 18)
     }
+    /// Sample uniformly below n using rejection sampling, as in Python randbelow.
     pub fn below(&mut self, n: usize) -> usize {
         assert!(n > 0 && n <= u32::MAX as usize);
         let bits = usize::BITS - n.leading_zeros();
@@ -73,6 +77,7 @@ impl PythonRandom {
             }
         }
     }
+    /// Perform an in-place Fisher-Yates shuffle with Python-compatible draws.
     pub fn shuffle<T>(&mut self, items: &mut [T]) {
         for i in (1..items.len()).rev() {
             let j = self.below(i + 1);
@@ -96,6 +101,7 @@ fn stdev(v: &[f64]) -> f64 {
         (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
     }
 }
+/// Interpolate a quantile from a non-empty, sorted sample.
 fn quantile(v: &[f64], q: f64) -> f64 {
     let i = q * (v.len() - 1) as f64;
     let a = i.floor() as usize;
@@ -105,6 +111,7 @@ fn quantile(v: &[f64], q: f64) -> f64 {
 fn number(v: &Value, key: &str, default: f64) -> f64 {
     v[key].as_f64().unwrap_or(default)
 }
+/// Compute empirical Shannon entropy in bits.
 fn entropy<T: Ord>(items: impl IntoIterator<Item = T>) -> f64 {
     let mut counts = BTreeMap::new();
     let mut total = 0.;
@@ -121,6 +128,7 @@ fn entropy<T: Ord>(items: impl IntoIterator<Item = T>) -> f64 {
         .sum()
 }
 
+/// Measure lexical diversity, cadence, repetition and punctuation for a text window.
 pub fn observations(input: &str) -> BTreeMap<String, f64> {
     let words = text::lowered_words(input);
     let n = words.len().max(1) as f64;
@@ -206,6 +214,7 @@ pub fn observations(input: &str) -> BTreeMap<String, f64> {
     m
 }
 
+/// Summarize overlapping paragraph-aligned corpus windows into empirical metric distributions.
 pub fn baseline(input: &str, conf: &Value) -> Value {
     if conf["enabled"].as_bool() == Some(false) {
         return json!({"enabled":false,"notes":["Disabled via tunables."]});
@@ -234,6 +243,7 @@ pub fn baseline(input: &str, conf: &Value) -> Value {
             series.entry(k).or_default().push(v);
         }
         used += 1;
+        // Advance by whole paragraphs until the configured word stride is reached.
         let mut adv = 0;
         while start < paras.len() && adv < stride {
             adv += counts[start];
@@ -244,6 +254,7 @@ pub fn baseline(input: &str, conf: &Value) -> Value {
     json!({"enabled":true,"windowing":{"window_words":window,"stride_words":stride,"min_window_words":min,"max_windows":max,"windows_used":used},"metrics":metrics})
 }
 
+/// Map controller metric names to the corresponding fingerprint target paths.
 const METRICS: [(&str, &str, &str); 7] = [
     ("sentence_length_mean", "sentence", "length_words_mean"),
     ("sentence_length_stdev", "sentence", "length_words_stdev"),
@@ -273,6 +284,7 @@ const METRICS: [(&str, &str, &str); 7] = [
         "em_dashes_per_1000w",
     ),
 ];
+/// Interpolate stored percentile values, falling back to the mean if none are available.
 fn baseline_value(stats: &Value, q: f64) -> Option<f64> {
     let points: Vec<_> = [
         ("p10", 0.1),
@@ -300,6 +312,7 @@ fn baseline_value(stats: &Value, q: f64) -> Option<f64> {
     Some(points.last()?.1)
 }
 
+/// Clone the fingerprint and derive bounded, seeded target ranges for one chunk.
 pub fn overlay(
     fp: &Value,
     conf: &Value,
@@ -309,6 +322,7 @@ pub fn overlay(
 ) -> (Value, Value) {
     let mut result = fp.clone();
     let base = &fp["measurements"]["humanization_baseline"];
+    // Keep the full corpus baseline in the stored fingerprint, not the rewrite prompt.
     if let Some(m) = result
         .get_mut("measurements")
         .and_then(Value::as_object_mut)
@@ -386,6 +400,7 @@ pub fn overlay(
     }
 }
 
+/// Report directional corrections for observed metrics outside their target ranges.
 pub fn feedback(overlay: &Value, input: &str, conf: &Value) -> Value {
     let obs = observations(input);
     let mut deltas = Vec::new();
@@ -415,6 +430,7 @@ pub fn feedback(overlay: &Value, input: &str, conf: &Value) -> Value {
     }
 }
 
+/// Scale chunk size according to measured sentence and paragraph variability.
 pub fn factor(fp: &Value, conf: &Value) -> f64 {
     let base = &fp["measurements"]["humanization_baseline"];
     if conf["enabled"].as_bool() != Some(true) || base["enabled"].as_bool() != Some(true) {
@@ -440,6 +456,7 @@ pub fn factor(fp: &Value, conf: &Value) -> f64 {
     (max - (max - min) * (mean(&scores) - 1.).clamp(0., 1.)).max(min)
 }
 
+/// Apply permitted seeded micro-edits within the configured per-word operation budget.
 pub fn perturb(input: &str, seed: u64, rate: f64, allowed: &Value) -> (String, Vec<Value>) {
     let mut remaining = (text::word_count(input) as f64 / 1000. * rate).max(0.) as usize;
     let mut output = input.to_string();
@@ -474,6 +491,7 @@ pub fn perturb(input: &str, seed: u64, rate: f64, allowed: &Value) -> (String, V
                 .map(|(a, b)| (a, b, variants[rng.below(variants.len())]))
                 .collect();
             remaining -= edits.len();
+            // Edit from right to left so earlier byte offsets remain valid.
             edits.sort_by_key(|e| std::cmp::Reverse(e.0));
             for (a, b, v) in edits {
                 output.replace_range(a..b, v);

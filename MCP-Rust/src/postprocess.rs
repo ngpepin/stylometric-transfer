@@ -171,6 +171,7 @@ pub fn enforce_local_spelling_guarded(
     }
     (spelled, replacements)
 }
+/// Normalize a configured locale, treating unsupported names as disabled.
 fn normalize_locale(value: &Value) -> String {
     let mode = value.as_str().unwrap_or("").trim().to_lowercase();
     match mode.as_str() {
@@ -179,6 +180,7 @@ fn normalize_locale(value: &Value) -> String {
     }
 }
 
+/// Resolve heading-case aliases and fill unspecified levels with policy defaults.
 fn parse_by_level(raw: Option<&Value>) -> BTreeMap<usize, String> {
     let mut out = BTreeMap::new();
     let defaults: [(usize, &str); 8] = [
@@ -264,6 +266,7 @@ pub fn load_mandatory(tunables: &Value) -> HumanizerMandatory {
         .unwrap_or("")
         .trim()
         .to_lowercase();
+    // Retain compatibility with the older Boolean heading-case setting.
     if mode.is_empty() {
         mode = match mandatory
             .get("allow_heading_case_changes")
@@ -303,6 +306,7 @@ pub fn load_mandatory(tunables: &Value) -> HumanizerMandatory {
         }
         None => {}
     }
+    // Separate model and deterministic spelling settings inherit the legacy value.
     let legacy = mandatory
         .get("force_local_spelling")
         .map(normalize_locale)
@@ -332,6 +336,7 @@ pub struct PostprocessResult {
     pub changes: Vec<PostprocessChange>,
 }
 
+/// Compile valid non-empty heading exceptions as case-insensitive patterns.
 fn compile_allowlist(patterns: &[String]) -> Vec<Regex> {
     patterns
         .iter()
@@ -350,6 +355,7 @@ pub fn apply_mandatory_humanizer(
     preserve_multiword_quotes: bool,
 ) -> PostprocessResult {
     let mut text = rewritten_markdown.to_string();
+    // Record actual edits so the final report can identify which rules affected the text.
     let mut changes: Vec<PostprocessChange> = Vec::new();
 
     if conf.avoid_em_dashes {

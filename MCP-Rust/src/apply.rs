@@ -55,6 +55,7 @@ pub struct ApplyOptions {
     pub variance_seed: Option<u64>,
 }
 
+/// Allocate model indices in complete roster cycles, optionally shuffled with a reproducible seed.
 fn roster_indices(size: usize, count: usize, seed: Option<u64>) -> Vec<usize> {
     if size == 0 {
         return Vec::new();
@@ -224,6 +225,7 @@ pub fn apply_fingerprint(
         return Err("fingerprint must be a JSON object".to_string());
     }
 
+    // Preserve quoted material in non-fiction while allowing fictional dialogue to be rewritten.
     let preserve_quotes = !options.fiction.unwrap_or_else(|| {
         filters::detect_fiction(
             markdown,
@@ -260,6 +262,7 @@ pub fn apply_fingerprint(
             seed
         }
     });
+    // Derive the chunk budget from corpus variability and the selected variation preset.
     let factor = crate::variance::factor(fingerprint, &tunables["chunking"]["variance_aware"]);
     let budget = ((max_tokens as f64 * factor) as usize).max(200);
     let perturbing = controller["enabled"].as_bool() == Some(true)
@@ -287,6 +290,7 @@ pub fn apply_fingerprint(
     let mut rewritten = String::new();
     let mut deviations: Vec<Value> = Vec::new();
 
+    // Keep each chunk on its assigned model, including all retries for that chunk.
     for (index, chunk) in chunks.iter().enumerate() {
         let config = &roster[indices[index]];
         model_trace.push(config.model.clone());
@@ -336,6 +340,7 @@ pub fn apply_fingerprint(
             if candidate.trim().is_empty() && !chunk.trim().is_empty() {
                 return Err("LLM returned an empty rewrite for non-empty input".to_string());
             }
+            // Reject damaged protected content before scoring or accepting the candidate.
             validate_placeholders(chunk, &candidate, &masks)?;
             let mut variance_ops = Vec::new();
             if variance["enabled"].as_bool() == Some(true) {
@@ -360,6 +365,7 @@ pub fn apply_fingerprint(
                 .get("score")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
+            // Retain only the highest-scoring candidate and its associated deviations.
             if score > best_score {
                 best_score = score;
                 best_text = candidate;
@@ -372,6 +378,7 @@ pub fn apply_fingerprint(
                     best_deviations.push(json!({"rule_or_field":"tunables.humanizer_variance","reason":"Bounded deterministic variation","operation":op}));
                 }
             }
+            // Controller feedback can request another pass, but cannot extend the retry budget.
             attempt += 1;
             if (score >= resources::tunable_f64(&["style_retry", "threshold"], 0.59)
                 && (feedback.is_null()
@@ -381,6 +388,7 @@ pub fn apply_fingerprint(
                 break;
             }
         }
+        // Carry a bounded excerpt of the original chunk forward as continuity context.
         if summary_enabled {
             summary = chunk
                 .split_whitespace()
@@ -397,6 +405,7 @@ pub fn apply_fingerprint(
         rewritten.push_str("\n\n");
     }
 
+    // Apply deterministic rules while protected regions are still masked.
     let mandatory = load_mandatory(resources::tunables());
     let spelling_rules = SpellingRules::from_json(&resources::SPELLING_RULES);
     let processed = apply_mandatory_humanizer(
@@ -408,6 +417,7 @@ pub fn apply_fingerprint(
     );
 
     validate_placeholders(&masked, &processed.text, &masks)?;
+    // Restore protected content before computing the final document-level metrics.
     let final_markdown = filters::restore_placeholders(&processed.text, &masks);
     let compliance = compute_style_compliance(fingerprint, &final_markdown);
     let probability = calibrated_style_match_probability(

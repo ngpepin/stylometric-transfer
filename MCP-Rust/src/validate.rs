@@ -7,6 +7,7 @@ static SCHEMA: Lazy<Value> = Lazy::new(|| {
         .expect("valid embedded fingerprint schema")
 });
 
+/// Collect schema and mandatory safeguard violations as path-qualified diagnostics.
 pub fn validate(value: &Value) -> Vec<String> {
     let mut errors = Vec::new();
     check(value, &SCHEMA, "$", &mut errors);
@@ -18,6 +19,7 @@ pub fn validate(value: &Value) -> Vec<String> {
     errors
 }
 
+/// Check the JSON types supported by this schema validator.
 fn matches_type(value: &Value, kind: &str) -> bool {
     match kind {
         "object" => value.is_object(),
@@ -35,6 +37,7 @@ fn matches_type(value: &Value, kind: &str) -> bool {
     }
 }
 
+/// Recursively check supported schema keywords, resolving local references from the root.
 fn check(value: &Value, schema: &Value, path: &str, errors: &mut Vec<String>) {
     if let Some(reference) = schema["$ref"].as_str() {
         match reference.strip_prefix('#').and_then(|p| SCHEMA.pointer(p)) {
@@ -74,6 +77,7 @@ fn check(value: &Value, schema: &Value, path: &str, errors: &mut Vec<String>) {
             _ => errors.push(format!("{path}: does not match pattern {pattern}")),
         }
     }
+    // Validate required fields and known or additional properties independently.
     if let Some(object) = value.as_object() {
         if let Some(required) = schema["required"].as_array() {
             for key in required.iter().filter_map(Value::as_str) {

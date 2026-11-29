@@ -10,6 +10,7 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+// Normalize the embedded entity blacklist once for token-boundary matching.
 static ENTITY_NAMES: Lazy<HashSet<Vec<String>>> = Lazy::new(|| {
     crate::resources::entity_blacklist()
         .iter()
@@ -19,6 +20,7 @@ static ENTITY_NAMES: Lazy<HashSet<Vec<String>>> = Lazy::new(|| {
 });
 static ENTITY_MAX_LEN: Lazy<usize> =
     Lazy::new(|| ENTITY_NAMES.iter().map(Vec::len).max().unwrap_or(1));
+// Order the common-word inventory by decreasing frequency for omission analysis.
 static COMMON_WORDS: Lazy<Vec<(String, Option<f64>)>> = Lazy::new(|| {
     let mut entries: Vec<_> = crate::resources::common_words()
         .iter()
@@ -47,12 +49,14 @@ fn entity_tokens(s: &str) -> Vec<String> {
         .collect()
 }
 
+/// Match complete token sequences rather than arbitrary substrings of words.
 fn contains_entity(s: &str) -> bool {
     let tokens = entity_tokens(s);
     (1..=tokens.len().min(*ENTITY_MAX_LEN))
         .any(|n| tokens.windows(n).any(|w| ENTITY_NAMES.contains(w)))
 }
 
+/// Derive observed rare-word signals and a separate inventory of absent common words.
 fn lexical_signals(source: &str, tokens: &[String], stop: &BTreeSet<&str>) -> (Value, Value) {
     let mut counts = HashMap::<&str, usize>::new();
     let mut caps = HashMap::<String, usize>::new();
@@ -64,6 +68,7 @@ fn lexical_signals(source: &str, tokens: &[String], stop: &BTreeSet<&str>) -> (V
             *caps.entry(t.to_lowercase()).or_default() += 1;
         }
     }
+    // Adapt the rarity threshold to corpus size while keeping it tightly bounded.
     let max_count = (tokens.len() / 10000).clamp(2, 5);
     let mut candidates = Vec::new();
     for (&word, &count) in &counts {
@@ -75,6 +80,7 @@ fn lexical_signals(source: &str, tokens: &[String], stop: &BTreeSet<&str>) -> (V
         {
             continue;
         }
+        // Exclude likely duplicated-token and OCR-like artifacts.
         let repeated = word.len() >= 8
             && (3..=word.len() / 2).any(|n| {
                 word.len() % n == 0
@@ -89,6 +95,7 @@ fn lexical_signals(source: &str, tokens: &[String], stop: &BTreeSet<&str>) -> (V
         if repeated || glued {
             continue;
         }
+        // Match the Python reference's stable hash-based tie-breaking convention.
         let hash = md5::compute(word.as_bytes());
         candidates.push((
             word,
@@ -98,6 +105,7 @@ fn lexical_signals(source: &str, tokens: &[String], stop: &BTreeSet<&str>) -> (V
         ));
     }
     candidates.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)).then(a.3.cmp(&b.3)));
+    // Sample across initial letters to avoid concentrating candidates in one lexical bucket.
     let mut buckets = std::collections::BTreeMap::<u8, std::collections::VecDeque<_>>::new();
     for item in candidates {
         buckets
@@ -118,6 +126,7 @@ fn lexical_signals(source: &str, tokens: &[String], stop: &BTreeSet<&str>) -> (V
         buckets.retain(|_, v| !v.is_empty());
     }
     chosen.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.1.cmp(&b.1)).then(a.3.cmp(&b.3)));
+    // Consolidate spelling variants into the US baseline without losing their counts.
     let mut normalized: Vec<(String, usize)> = Vec::new();
     for (word, count, _, _) in chosen
         .into_iter()
@@ -131,6 +140,7 @@ fn lexical_signals(source: &str, tokens: &[String], stop: &BTreeSet<&str>) -> (V
         }
     }
     let rare:Vec<Value>=normalized.into_iter().map(|(word,count)| json!({"word":word,"count":count,"rate_per_1000w":rate(count,tokens.len())})).collect();
+    // Absent common words are soft avoidance evidence, not categorical prohibitions.
     let absent: Vec<Value> = COMMON_WORDS
         .iter()
         .filter(|(word, _)| {

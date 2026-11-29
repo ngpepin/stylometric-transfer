@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 
 #[test]
+// Exercise the real HTTP client and verify that citation masks survive the rewrite.
 fn mocked_rewrite_preserves_protected_content() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -56,6 +57,7 @@ fn mocked_rewrite_preserves_protected_content() {
 }
 
 #[test]
+// Force the explicit scaffold path with an insufficient prompt budget.
 fn scaffold_is_schema_valid() {
     let config = llm::LlmConfig {
         max_prompt_tokens: 1,
@@ -76,6 +78,7 @@ fn scaffold_is_schema_valid() {
 }
 
 #[test]
+// Compare lexical ranking and spelling consolidation against the Python reference fixture.
 fn python_rare_word_reference() {
     let m=crate::measurements::compute_measurements("Quizzical observers notice colour, color, amber, azure, ardent, zealous, placid, patient, xxiii and chairmanchairman. London watches. Placid gardens flourish.");
     let rare = m["lexical_signals"]["rare_words"].as_array().unwrap();
@@ -113,6 +116,7 @@ fn python_rare_word_reference() {
 }
 
 #[test]
+// Verify complete ordered excerpt coverage and exactly one fewer merge than synthesis calls.
 fn mocked_multibatch_merge() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -203,6 +207,7 @@ fn mocked_multibatch_merge() {
 }
 
 #[test]
+// Check inherited defaults, provider-specific overrides and header merging.
 fn provider_roster_inherits_and_overrides() {
     let path = std::env::temp_dir().join(format!("roster-{}.json", uuid::Uuid::new_v4()));
     std::fs::write(&path,json!({"roster":["model-a",{"model":"model-b","base_url":"provider-b","api_key":"fixture-key","max_tokens":123,"extra_headers":{"X-Test":"override"}}]}).to_string()).unwrap();
@@ -235,6 +240,7 @@ fn provider_roster_inherits_and_overrides() {
 
 #[test]
 #[ignore = "requires configured live LLM endpoint"]
+// Opt-in integration test; schema diagnostics are reported but not asserted here.
 fn live_llm_workflow() {
     let path = std::env::var("LLM_SMOKE_CONFIG").expect("LLM_SMOKE_CONFIG required");
     let mut cfg = llm::LlmConfig::load(std::path::Path::new(&path)).unwrap();

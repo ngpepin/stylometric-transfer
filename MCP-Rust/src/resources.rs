@@ -17,6 +17,7 @@ pub const LLM_CONFIG_JSON: &str = include_str!("../resources/config.llm.json");
 
 /// Bundled prompt templates (`resources/prompts.json`).
 pub const PROMPTS_JSON: &str = include_str!("../resources/prompts.json");
+/// Bundled fingerprint schema used by the standalone structural validator.
 pub const FINGERPRINT_SCHEMA_JSON: &str =
     include_str!("../resources/style_fingerprint_schema.json");
 /// Bundled runtime tunables (`resources/config.tunables.json`).

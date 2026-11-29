@@ -339,6 +339,7 @@ pub fn transfer_heading_casing(
         return rewritten_heading.to_string();
     }
 
+    // Transfer casing positionally; unmatched trailing destination tokens keep their case.
     let patterns: Vec<&'static str> = src_matches.iter().map(|w| word_case_pattern(w)).collect();
     let mut idx = 0usize;
     let same_len = src_matches.len() == dst_matches.len();
@@ -392,6 +393,7 @@ fn detect_proper_name_indices(text: &str) -> BTreeSet<usize> {
         if NAME_STOPWORDS.contains(&lower.as_str()) {
             continue;
         }
+        // Acronyms and mixed-case tokens are strong signals for preserving source spelling.
         if is_upper_word(w) && w.chars().count() > 1 {
             indices.insert(idx);
             continue;
@@ -400,6 +402,7 @@ fn detect_proper_name_indices(text: &str) -> BTreeSet<usize> {
             indices.insert(idx);
             continue;
         }
+        // A leading capitalized run followed by a verb may be a multi-word proper name.
         if is_title_token(w) && idx == 0 {
             let mut run_end = idx;
             while run_end + 1 < matches.len() {
@@ -450,6 +453,7 @@ fn preserve_proper_name_case_fn(source_heading: &str, transformed: &str) -> Stri
             break;
         }
         let (start, end, dst_word) = &dst_matches[idx];
+        // Do not replace a rewritten word with a different source word merely to restore casing.
         if src_word.to_lowercase() != dst_word.to_lowercase() {
             continue;
         }
@@ -531,6 +535,7 @@ pub fn enforce_heading_case_normalization_from_source(
     }
 
     let mut edits = 0usize;
+    // Align headings by sequence position and only recase pairs at the same level.
     let limit = src_headings.len().min(out_headings.len());
     for idx in 0..limit {
         let (src_level, src_text) = &src_headings[idx];

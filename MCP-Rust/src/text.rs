@@ -49,6 +49,7 @@ pub fn split_sentences(text: &str) -> Vec<String> {
     if normalized.is_empty() {
         return Vec::new();
     }
+    // Scan ASCII sentence-boundary markers within the normalized UTF-8 text.
     let bytes = normalized.as_bytes();
     let mut out: Vec<String> = Vec::new();
     let mut start = 0usize;
@@ -81,6 +82,7 @@ pub fn split_sentences(text: &str) -> Vec<String> {
         }
         i += 1;
     }
+    // Retain the final sentence even when it has no terminal punctuation.
     let tail = normalized[start..].trim();
     if !tail.is_empty() {
         out.push(tail.to_string());
@@ -103,6 +105,7 @@ pub fn histogram(values: &[usize], bins: &[(usize, Option<usize>)]) -> Vec<f64> 
     if bins.is_empty() {
         return Vec::new();
     }
+    // Assign each observation to its first matching bin; None denotes an open upper bound.
     let mut counts = vec![0usize; bins.len()];
     for &v in values {
         for (i, (lo, hi)) in bins.iter().enumerate() {

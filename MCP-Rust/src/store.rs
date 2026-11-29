@@ -61,6 +61,7 @@ pub fn save(
     fingerprint: &serde_json::Value,
     meta: &serde_json::Value,
 ) -> Result<String, String> {
+    // Use one generated identifier for both the fingerprint and its metadata sidecar.
     let guid = uuid::Uuid::new_v4().to_string();
     let fp_path = fingerprint_path(dir, &guid);
     let meta_path = meta_path(dir, &guid);
@@ -79,6 +80,7 @@ pub fn save(
 
 /// Load a stored fingerprint by GUID.
 pub fn load(dir: &Path, guid: &str) -> Result<serde_json::Value, String> {
+    // Validate caller-controlled identifiers before constructing filesystem paths.
     if !is_valid_guid(guid) {
         return Err("invalid GUID".to_string());
     }

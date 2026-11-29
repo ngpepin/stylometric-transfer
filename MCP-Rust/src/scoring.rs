@@ -99,6 +99,7 @@ impl Scores {
         }
     }
 
+    /// Accumulate individual metric scores within their measurement section.
     fn add(&mut self, section: &str, value: f64) {
         self.sections
             .entry(section.to_string())
@@ -106,6 +107,7 @@ impl Scores {
             .push(value);
     }
 
+    /// Record a named discrepancy for downstream diagnostics.
     fn delta(&mut self, metric: &str, diff: f64) {
         self.deltas.push(json!({"metric": metric, "diff": diff}));
     }
@@ -165,6 +167,7 @@ fn score_histogram(
     if a.is_empty() || a.len() != b.len() {
         return;
     }
+    // Half the L1 distance gives total variation for normalized histograms.
     let diff = l1_distance(&a, &b) / 2.0;
     scores.add(section, (1.0 - diff.min(1.0)).max(0.0));
     if diff > 0.15 {
@@ -228,6 +231,7 @@ pub fn compute_style_compliance(fingerprint: &Value, output_text: &str) -> Value
         }
     }
 
+    // Each entry couples a measurement path, score section, diagnostic prefix and threshold.
     let dict_sections: [(&[&str], &str, &str, f64); 8] = [
         (
             &["punctuation", "rates_per_1000w"],
@@ -323,6 +327,7 @@ pub fn compute_style_compliance(fingerprint: &Value, output_text: &str) -> Value
                 .and_then(|m| m.get(section))
                 .and_then(Value::as_f64)
                 .unwrap_or(1.0);
+            // Non-positive weights exclude a section from the aggregate.
             if w <= 0.0 {
                 continue;
             }
@@ -335,6 +340,7 @@ pub fn compute_style_compliance(fingerprint: &Value, output_text: &str) -> Value
             1.0
         }
     } else if section_avgs.is_empty() {
+        // Preserve the reference convention for fingerprints with no comparable metrics.
         1.0
     } else {
         section_avgs.values().sum::<f64>() / section_avgs.len() as f64

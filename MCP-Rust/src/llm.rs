@@ -9,15 +9,21 @@ pub struct LlmConfig {
     pub api_key: String,
     pub base_url: String,
     pub model: String,
+    /// Maximum generated tokens requested from the provider.
     pub max_tokens: u64,
     pub temperature: f64,
+    /// Global timeout for an individual HTTP attempt, in seconds.
     pub timeout_seconds: u64,
+    /// Estimated input-token budget used by fingerprint synthesis and merging.
     pub max_prompt_tokens: u64,
+    /// Additional transport attempts after the initial request.
     pub max_retries: u32,
     pub backoff_base_seconds: f64,
     pub backoff_max_seconds: f64,
     pub extra_headers: Vec<(String, String)>,
+    /// Resolved operator-owned model roster, including per-provider connection settings.
     pub providers: Vec<LlmConfig>,
+    /// Optional provider-specific thinking flag; omitted from requests when unset.
     pub think: Option<bool>,
 }
 
@@ -153,6 +159,7 @@ impl LlmConfig {
             .or_else(|| value.get("roster").and_then(Value::as_array))
             .ok_or("roster must be an array")?;
         let mut result = Vec::new();
+        // Begin with inherited connection settings, then overlay each roster entry.
         for entry in entries {
             let mut data = json!({"api_key":self.api_key,"base_url":self.base_url,"model":self.model,"max_tokens":self.max_tokens,"max_prompt_tokens":self.max_prompt_tokens,"temperature":self.temperature,"timeout_seconds":self.timeout_seconds,"max_retries":self.max_retries,"backoff_base_seconds":self.backoff_base_seconds,"backoff_max_seconds":self.backoff_max_seconds,"think":self.think,"extra_headers":self.extra_headers.iter().cloned().collect::<std::collections::BTreeMap<_,_>>()});
             if let Some(model) = entry.as_str() {
@@ -234,6 +241,7 @@ pub struct Completion {
     pub usage: Option<Value>,
 }
 
+/// Bound diagnostic response excerpts by Unicode characters rather than byte offsets.
 fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
@@ -278,6 +286,7 @@ pub fn chat_completions(
                     .body_mut()
                     .read_to_string()
                     .unwrap_or_else(|e| format!("read error: {e}"));
+                // Retry rate limits and server failures; other HTTP errors are terminal.
                 if status == 429 || (500..=599).contains(&status) {
                     last_err = format!("LLM call failed ({status}): {}", truncate(&body, 500));
                 } else if status >= 400 {
@@ -305,6 +314,7 @@ pub fn chat_completions(
             }
             Err(e) => last_err = format!("LLM transport error: {e}"),
         }
+        // Cap exponential backoff before adding jitter to stagger repeated requests.
         if attempt < cfg.max_retries {
             let backoff =
                 (cfg.backoff_base_seconds * 2f64.powi(attempt as i32)).min(cfg.backoff_max_seconds);

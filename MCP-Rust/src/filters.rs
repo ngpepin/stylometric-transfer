@@ -390,6 +390,7 @@ pub fn detect_fiction(
             quote_para += 1;
         }
     }
+    // Combine quotation density and dialogue-like paragraph openings as fiction signals.
     let quoted_ratio = quoted_words as f64 / total_words as f64;
     let quote_para_ratio = quote_para as f64 / total_para.max(1) as f64;
     (span_count >= quote_span_min && quoted_ratio >= quoted_ratio_min)
@@ -398,9 +399,11 @@ pub fn detect_fiction(
 }
 /// Full author-voice filtering pipeline used before measuring text.
 pub fn filter_author_voice(text: &str, mode: QuoteMode) -> String {
+    // Remove non-prose structure before measuring the author's lexical and cadence signals.
     let mut out = strip_fenced_code_blocks(text);
     out = strip_inline_code(&out);
     out = strip_non_voice_sections(&out);
+    // Fictional dialogue remains part of the style sample.
     if mode == QuoteMode::NonFiction {
         out = strip_quoted_passages(&out);
     }
@@ -431,6 +434,7 @@ pub fn mask_non_voice_blocks(markdown: &str) -> (String, BTreeMap<String, String
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut i = 0usize;
     while i < lines.len() {
+        // Freeze an entire reference section as one block instead of editing individual lines.
         if let Some(&(start, end)) = ref_iter.peek() {
             if i == start {
                 let block = lines[start..end].join("\n");
@@ -451,6 +455,7 @@ pub fn mask_non_voice_blocks(markdown: &str) -> (String, BTreeMap<String, String
             out.push(take_placeholder(&mut counter, &mut mapping, &block));
             continue;
         }
+        // Include indented continuation lines in the same protected footnote block.
         if FOOTNOTE_DEF_RE.is_match(line) {
             let start = i;
             i += 1;
@@ -511,6 +516,7 @@ pub fn mask_quoted_passages(text: &str) -> (String, BTreeMap<String, String>) {
     let mut counter = 0usize;
     let mut out = String::with_capacity(text.len());
     let mut last = 0usize;
+    // Skip overlapping spans and retain all untouched text between quotations.
     for (start, end, inner) in spans {
         if start < last {
             continue;
