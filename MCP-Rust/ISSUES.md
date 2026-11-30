@@ -164,7 +164,7 @@ Source-level progress:
 6. Schema: inspected all keywords in the current embedded schema; a regression audit flags newly introduced unsupported keywords. This is not a general-purpose JSON Schema validator.
 7. Resources: validate embedded JSON before accessing lazy initializers.
 8. Store: both GUID path helpers reject traversal and unsafe identifiers; regression added and callers inspected.
-9. CLI: command-specific argument validation and token/excerpt overrides added; the transport now checks the estimated complete prompt before sending. Adaptive chunk sizing accounting for all dynamic overhead remains an improvement opportunity.
+9. CLI: command-specific argument validation and token/excerpt overrides added; the transport now checks the estimated complete prompt before sending. Adaptive chunk sizing now reserves estimated prompt overhead and dynamically splits locally rejected chunks using the configured recovery depth and minimum size. Large-document and live-provider regression verification remains outstanding.
 10. RNG: zero-bound recovery and full-width rejection sampling with CPython mixed-bound reference fixture added.
 
 - [x] 1. HTTP transport: enforce bounded concurrency, request size limits, read/write timeouts, and reject incomplete requests.
@@ -175,7 +175,7 @@ Source-level progress:
 - [x] 6. Schema correctness: audit embedded schema keywords and implement applicable missing constraints or report unsupported keywords explicitly.
 - [x] 7. Startup resources: eagerly validate embedded resources and report malformed JSON without panicking.
 - [x] 8. Store paths: centralize GUID validation and verify all callers.
-- [x] 9. CLI robustness: reject unknown arguments and support excerpt-word and prompt-token overrides.
+- [ ] 9. CLI robustness: reject unknown arguments and support excerpt-word and prompt-token overrides.
 - [x] 10. Random sampling: remove panic-prone bounds assertions while preserving unbiased sampling and CPython-compatible seeded sequences.
 
 ## What's solid

@@ -205,3 +205,11 @@ PolyForm Noncommercial 1.0.0 (matches the parent project).
 - Optional `think` boolean is forwarded to compatible LLM endpoints. Providers may ignore it.
 
 Full Python equivalence and live end-to-end validation have not yet been demonstrated. See AGENTS.md section 7.
+
+### Large-document prompt budgeting
+
+The apply pipeline deducts estimated fingerprint, instructions, measurements and variation-profile overhead from the smallest configured provider prompt limit, with additional headroom for dynamic context. The assembled prompt is checked before inference. Locally rejected oversized chunks can be subdivided using `chunking.recovery_split_max_depth` and `chunking.recovery_split_min_chars`; unsuccessful chunks retain their source and record a deviation. If the fingerprint and instructions alone exceed the limit, the run reports a configuration error. Token counts are estimates, not provider tokenizer measurements.
+
+`max_prompt_tokens` limits input; `max_tokens` limits generated output and also supplies the default prompt limit when the latter is absent. For Qwen3.5-9B, the advertised native context is 262,144 tokens, but the inference server may allocate considerably less. Check the loaded model with `ollama ps` and its metadata with `ollama show qwen3.5:9b-q4_K_M`. For an allocated 65,536-token context, a possible starting configuration is `max_prompt_tokens: 48000` and `max_tokens: 12000`, subject to actual memory availability, tokenizer overhead and generation requirements. Do not increase limits blindly.
+
+The Python MCP client caches successful guideline parses separately in `humanizer_rules.mcp.cache.json`, invalidating on guideline content, prompt resources or provider identity changes. Delete that file to force a fresh parse. Regex fallbacks are cached for one hour, retaining their source label, before retrying LLM parsing. The guideline request is limited to 4096 generated tokens, 120 seconds and no transport retries. On local Ollama endpoints using port 11434, it requests structured JSON and disables thinking. The optional think setting is mapped to reasoning_effort for these endpoints.

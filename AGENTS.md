@@ -518,3 +518,7 @@ Any new feature should improve:
 ---
 
 *AGENTS.md — operational context for stylometric-transfer*
+
+### MCP large-document reliability
+
+Reserve fingerprint, measurement and instruction overhead before chunking. Validate assembled prompts, subdivide oversized chunks within configured recovery bounds, preserve source order and protected placeholders, and report failures explicitly. Keep input and generation limits independent. Cache successful guideline parses by source and provider identity.

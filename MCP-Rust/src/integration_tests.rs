@@ -296,3 +296,72 @@ fn live_llm_workflow() {
         crate::validate::validate(&fp)
     );
 }
+
+#[test]
+fn mocked_large_document_respects_prompt_budget() {
+ use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+ use std::time::Duration;
+ let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+ let address = listener.local_addr().unwrap();
+ listener.set_nonblocking(true).unwrap();
+ let stop = Arc::new(AtomicBool::new(false));
+ let worker_stop = stop.clone();
+ let server = std::thread::spawn(move || {
+ let mut calls = 0;
+ while !worker_stop.load(Ordering::Relaxed) {
+ let (mut stream, _) = match listener.accept() {
+ Ok(connection) => connection,
+ Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+ std::thread::sleep(Duration::from_millis(5));
+ continue;
+ }
+ Err(error) => panic!("{error}"),
+ };
+ stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+ let mut reader = BufReader::new(&mut stream);
+ let mut length = 0;
+ loop {
+ let mut line = String::new();
+ assert!(reader.read_line(&mut line).unwrap() > 0);
+ if line.trim().is_empty() { break; }
+ if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+ length = value.trim().parse::<usize>().unwrap();
+ }
+ }
+ let mut body = vec![0; length];
+ reader.read_exact(&mut body).unwrap();
+ let request: Value = serde_json::from_slice(&body).unwrap();
+ let messages = request["messages"].as_array().unwrap();
+ assert!(crate::text::estimate_tokens_for_messages(messages.iter().map(|m| m["content"].as_str().unwrap())) <= 24000);
+ let source = messages[1]["content"].as_str().unwrap().split_once("TEXT_TO_REWRITE:\n").unwrap().1;
+ let source = source.split("\nCONTROLLER_OVERLAY:").next().unwrap().split("\n\nVARIATION_PROFILE").next().unwrap();
+ let output = json!({"choices":[{"message":{"content":json!({"final_markdown":source,"deviations":[]}).to_string()}}]}).to_string();
+ write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",output.len(),output).unwrap();
+ calls += 1;
+ }
+ calls
+ });
+ let config = llm::LlmConfig {
+ base_url: format!("http://{address}"), model: "mock-model".into(),
+ max_prompt_tokens: 24000, max_tokens: 24000, max_retries: 0,
+ timeout_seconds: 5, ..Default::default()
+ };
+ let fingerprint = json!({"derived_instructions": {"fixture": "style guidance ".repeat(4200)}});
+ let mut tunables = crate::resources::tunables().clone();
+ tunables["chunking"]["max_input_tokens"] = json!(10000);
+ tunables["humanizer_variance"]["enabled"] = json!(false);
+ tunables["humanization_controller"]["enabled"] = json!(false);
+ let options = apply::ApplyOptions { max_retries: Some(0), fiction: Some(false), tunables: Some(tunables), ..Default::default() };
+ let paragraph = "Evidence supports this finding. The measurements remain consistent across repeated observations. ".repeat(25);
+ let markdown = (0..100).map(|i| format!("Section {i}. {paragraph} [1].")).collect::<Vec<_>>().join("\n\n");
+ let result = apply::apply_fingerprint(&fingerprint, &markdown, &config, &options);
+ stop.store(true, Ordering::Relaxed);
+ let calls = server.join().unwrap();
+ let result = result.unwrap();
+ assert!(calls > 6);
+ assert_eq!(result["chunks"].as_u64().unwrap() as usize, calls);
+ assert!(!result["deviations"].as_array().unwrap().iter().any(|d| d["rule_or_field"] == "apply.chunk"));
+ let final_text = result["final_markdown"].as_str().unwrap();
+ assert_eq!(final_text.matches("[1]").count(), 100);
+ assert_eq!(final_text.split_whitespace().collect::<Vec<_>>(), markdown.split_whitespace().collect::<Vec<_>>());
+}

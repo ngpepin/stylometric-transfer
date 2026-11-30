@@ -25,6 +25,8 @@ pub struct LlmConfig {
     pub providers: Vec<LlmConfig>,
     /// Optional provider-specific thinking flag; omitted from requests when unset.
     pub think: Option<bool>,
+ /// Optional structured output constraint for the current request.
+ pub response_format: Option<Value>,
 }
 
 impl Default for LlmConfig {
@@ -43,6 +45,7 @@ impl Default for LlmConfig {
             extra_headers: Vec::new(),
             providers: Vec::new(),
             think: None,
+ response_format: None,
         }
     }
 }
@@ -345,7 +348,14 @@ pub fn chat_completions_budgeted(
     });
     if let Some(think) = cfg.think {
         payload["think"] = json!(think);
+ // Ollama's OpenAI-compatible interface uses reasoning_effort.
+ if cfg.base_url.contains(":11434/") {
+ payload["reasoning_effort"] = json!(if think { "high" } else { "none" });
+ }
     }
+ if let Some(format) = &cfg.response_format {
+ payload["response_format"] = format.clone();
+ }
     // Build the transport agent once per process and reuse it: rebuilding it per
     // call discards the connection pool and pays TLS setup on every chunk.
     // Each configured timeout has its own pool. The cache lock is released

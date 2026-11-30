@@ -264,7 +264,30 @@ pub fn call_tool(name: &str, args: &Value, config: &LlmConfig) -> Result<Value, 
             let mut user = crate::resources::prompt_group("humanizer_parse").and_then(|g| g.get("user")).cloned().ok_or("missing guideline user prompt")?;
             user["raw_guidelines"] = json!(raw);
             let messages = [crate::llm::Message::system(system), crate::llm::Message::user(user.to_string())];
-            let completion = crate::llm::chat_completions(config, &messages, None)?;
+ let mut parser_config = config.clone();
+ parser_config.max_tokens = config.max_tokens.min(4096);
+ parser_config.timeout_seconds = config.timeout_seconds.min(120);
+ parser_config.max_retries = 0;
+ if config.base_url.contains(":11434/") {
+ parser_config.think = Some(false);
+ parser_config.response_format = Some(json!({
+ "type": "json_schema",
+ "json_schema": {"name": "humanizer_rules", "strict": true, "schema": {
+ "type": "object", "additionalProperties": false,
+ "properties": {"rules": {"type": "array", "items": {
+ "type": "object", "additionalProperties": false,
+ "properties": {
+ "title": {"type": "string"},
+ "problem": {"type": ["string", "null"]},
+ "words_to_watch": {"type": "array", "items": {"type": "string"}},
+ "category": {"type": ["string", "null"]}
+ }, "required": ["title", "problem", "words_to_watch", "category"]
+ }}, "notes": {"type": "array", "items": {"type": "string"}}},
+ "required": ["rules", "notes"]
+ }}
+ }));
+ }
+ let completion = crate::llm::chat_completions(&parser_config, &messages, Some(0.0))?;
             if arg_bool(args, "debug") == Some(true) { eprintln!("[MCP LLM] {}", completion.content); }
             let parsed = crate::llm::parse_json_lenient(&completion.content).ok_or("invalid guideline JSON")?;
             let rules = parsed.as_array().or_else(|| parsed.get("rules").and_then(Value::as_array)).ok_or("missing guideline rules array")?;
