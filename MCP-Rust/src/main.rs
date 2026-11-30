@@ -243,6 +243,18 @@ fn run_apply(args: &[String], config: &llm::LlmConfig) -> Result<(), String> {
         .and_then(|value| value.as_str())
         .unwrap_or("")
         .to_string();
+    if let Some(path) = out.as_ref() {
+        let mut report = result["deviations"].as_array().cloned().unwrap_or_default();
+        if let Some(changes) = result["postprocess_changes"].as_array() {
+            report.extend(changes.iter().cloned());
+        }
+        report.push(serde_json::json!({"rule_or_field": "mcp_compliance", "compliance": result["compliance"], "style_match_probability": result["style_match_probability"], "chunks": result["chunks"], "chunk_models": result["chunk_models"], "llm_usage": result["llm_usage"]}));
+        let mut report_path = path.as_os_str().to_os_string();
+        report_path.push(".deviations.json");
+        let report_path = PathBuf::from(report_path);
+        let body = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        std::fs::write(&report_path, body).map_err(|e| format!("cannot write {}: {e}", report_path.display()))?;
+    }
     write_output(out, &rendered)?;
     if let Some(score) = result
         .get("compliance")

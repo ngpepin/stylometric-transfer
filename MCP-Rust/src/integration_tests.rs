@@ -30,16 +30,21 @@ fn mocked_rewrite_preserves_protected_content() {
         reader.read_exact(&mut body).unwrap();
         let request: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(request["model"], "mock-model");
+        assert_eq!(request["temperature"], json!(0.4));
+        assert_eq!(request["max_tokens"], 1234);
         assert!(request["messages"][1]["content"]
             .as_str()
             .unwrap()
             .contains("[[CITATION_0]]"));
-        let output = json!({"choices":[{"message":{"content":json!({"final_markdown":"A finding [[CITATION_0]].", "deviations":[]}).to_string()}}],"usage":{"total_tokens":10}}).to_string();
+        let output = json!({"model":"mock-resolved-model","choices":[{"message":{"content":json!({"final_markdown":"A finding [[CITATION_0]].", "deviations":[]}).to_string()}}],"usage":{"total_tokens":10}}).to_string();
         write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",output.len(),output).unwrap();
     });
     let config = llm::LlmConfig {
         base_url: format!("{}{}{}", "http:", "//", address),
         model: "mock-model".into(),
+        temperature: 0.4,
+        max_tokens: 1234,
+        api_key: "fixture-secret".into(),
         max_retries: 0,
         timeout_seconds: 5,
         ..Default::default()
@@ -54,6 +59,17 @@ fn mocked_rewrite_preserves_protected_content() {
     assert_eq!(result["final_markdown"], "A finding [1].");
     assert_eq!(result["chunk_models"], json!(["mock-model"]));
     assert_eq!(result["llm_usage"][0]["total_tokens"], 10);
+    let report = result["deviations"].as_array().unwrap().iter().find(|d| d["rule_or_field"] == "llm_provenance").unwrap();
+    let call = &report["calls"][0];
+    assert_eq!(call["model"], "mock-model");
+    assert_eq!(call["response_model"], "mock-resolved-model");
+    assert_eq!(call["temperature"], json!(0.4));
+    assert_eq!(call["max_tokens"], 1234);
+    assert_eq!(call["max_prompt_tokens"], config.max_prompt_tokens);
+    assert_eq!(call["chunk_index"], 1);
+    assert_eq!(call["usage"]["total_tokens"], 10);
+    assert_eq!(call["status"], "validated");
+    assert!(!report.to_string().contains("fixture-secret"));
 }
 
 #[test]

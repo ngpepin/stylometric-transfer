@@ -244,6 +244,7 @@ impl Message {
 pub struct Completion {
     pub content: String,
     pub usage: Option<Value>,
+    pub model: Option<String>,
 }
 
 /// Bound diagnostic response excerpts by Unicode characters rather than byte offsets.
@@ -407,6 +408,7 @@ pub fn chat_completions_budgeted(
                                     return Ok(Completion {
                                         content: content.to_string(),
                                         usage: data.get("usage").cloned(),
+                                        model: data.get("model").and_then(Value::as_str).map(str::to_owned),
                                     });
                                 }
                                 None => {

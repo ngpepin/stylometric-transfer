@@ -5475,6 +5475,17 @@ class LLMConfig:
         self.backoff_base_seconds = backoff_base_seconds
         self.backoff_max_seconds = backoff_max_seconds
 
+def llm_provenance_parameters(cfg: LLMConfig) -> Dict[str, Any]:
+    return {
+        'model': cfg.model,
+        'temperature': cfg.temperature,
+        'max_tokens': cfg.max_tokens,
+        'max_prompt_tokens': cfg.max_prompt_tokens,
+        'timeout_seconds': cfg.timeout_seconds,
+        'max_retries': cfg.max_retries,
+        'think': None,
+    }
+
 # Function: Load config.
 def load_config(path: Path) -> LLMConfig:
     # Load the API config JSON and apply defaults.
@@ -6972,6 +6983,7 @@ def main() -> int:
         })
 
     all_deviations: List[Any] = []
+    model_calls: List[Dict[str, Any]] = []
     outputs: List[str] = []
 
     # Function: Build messages for chunk.
@@ -7134,7 +7146,11 @@ def main() -> int:
             out_obj: Dict[str, Any] | None = None
             for attempt in range(active_cfg.max_retries + 1):
                 try:
+                    model_call = llm_provenance_parameters(active_cfg)
+                    model_call.update({"chunk_index": chunk_index or 1, "recovery_depth": depth, "status": "attempted", "purpose": "rewrite"})
+                    model_calls.append(model_call)
                     raw, usage = chat_completions(active_cfg, messages)
+                    model_call.update({"status": "response_received", "usage": usage})
                     last_raw = raw
                     last_usage = usage
                     try:
@@ -7143,7 +7159,11 @@ def main() -> int:
                         vprint("Invalid JSON returned; attempting repair...")
                         # Always repair with the primary config model, even when chunk generation
                         # is roster-routed, so repair behavior stays stable and predictable.
+                        repair_call = llm_provenance_parameters(cfg)
+                        repair_call.update({"chunk_index": chunk_index or 1, "recovery_depth": depth, "status": "attempted", "purpose": "json_repair"})
+                        model_calls.append(repair_call)
                         out_obj = repair_json_with_llm(cfg, raw, prompts, args.debug, "apply chunk repair")
+                        repair_call["status"] = "validated"
                     final_md = out_obj.get("final_markdown") if isinstance(out_obj, dict) else None
                     if isinstance(final_md, str) and final_md.strip():
                         if args.debug:
@@ -7235,7 +7255,7 @@ def main() -> int:
                                 vprint(f"Rewriting recovery subchunk {j}/{len(parts)}...")
                             sub_md, sub_obj, _sub_comp = rewrite_chunk(
                                 part,
-                                None,
+                                chunk_index,
                                 None,
                                 depth + 1,
                                 summary_cursor,
@@ -7418,10 +7438,17 @@ def main() -> int:
                                 sentence_violations[:8],
                                 args.author_name,
                             )
+                            repair_call = llm_provenance_parameters(active_cfg)
+                            repair_call.update({"chunk_index": chunk_index or 1, "recovery_depth": depth, "status": "attempted", "purpose": "pronoun_repair"})
+                            model_calls.append(repair_call)
                             repair_raw, _repair_usage = chat_completions(active_cfg, repair_messages)
+                            repair_call.update({"status": "response_received", "usage": _repair_usage})
                             try:
                                 repair_obj = parse_json_strict(repair_raw)
                             except Exception:
+                                json_repair_call = llm_provenance_parameters(cfg)
+                                json_repair_call.update({"chunk_index": chunk_index or 1, "recovery_depth": depth, "status": "attempted", "purpose": "json_repair"})
+                                model_calls.append(json_repair_call)
                                 repair_obj = repair_json_with_llm(
                                     cfg,
                                     repair_raw,
@@ -7429,6 +7456,7 @@ def main() -> int:
                                     args.debug,
                                     "pronoun sentence repair",
                                 )
+                                json_repair_call["status"] = "validated"
                             repaired_md, llm_sentence_repairs = apply_pronoun_sentence_repair_result(
                                 final_md,
                                 repair_obj,
@@ -8464,6 +8492,8 @@ def main() -> int:
                 float(aggregate_100) if isinstance(aggregate_100, (int, float)) else None,
                 scores if isinstance(scores, dict) else {},
             ))
+
+    all_deviations.append({"rule_or_field": "llm_provenance", "perplexity": perplexity_level, "roster_seed": roster_seed, "variance_seed": variance_seed_override, "calls": model_calls})
 
     # Optionally also write deviations report
     if humanizer_debug:

@@ -186,7 +186,7 @@ if (Metrics enabled?) then (yes)
   :Compute aggregate score (weighted);
 endif
 :Write rewritten Markdown;
-:Write deviations report;
+:Write deviations report with LLM provenance;
 stop
 @enduml
 ```

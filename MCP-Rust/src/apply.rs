@@ -331,6 +331,7 @@ pub fn apply_fingerprint(
     let mut summary = String::new();
     let mut model_trace = Vec::new();
     let mut usage_trace = Vec::new();
+    let mut provenance = Vec::new();
 
        let retries = if tunable(&["style_retry", "enabled"]).and_then(Value::as_bool) == Some(false) { 0 } else { options
         .max_retries
@@ -394,6 +395,13 @@ pub fn apply_fingerprint(
             // Any failure for this attempt (transport, unparseable JSON, missing
             // markdown, damaged placeholders) is recoverable: record it, count the
             // attempt, and retry or fall back rather than aborting the whole run.
+            let mut call = json!({
+                "model": config.model, "temperature": config.scaled_temperature(multiplier),
+                "max_tokens": config.max_tokens, "max_prompt_tokens": config.max_prompt_tokens,
+                "timeout_seconds": config.timeout_seconds, "max_retries": config.max_retries,
+                "think": config.think, "chunk_index": index + 1, "recovery_depth": depth,
+                "purpose": "rewrite", "status": "attempted"
+            });
             let outcome: Result<(Value, String), String> =
                 match chat_completions_budgeted(
                     config,
@@ -404,6 +412,9 @@ pub fn apply_fingerprint(
                     Ok(completion) => {
                         if options.debug { eprintln!("[MCP LLM] {}", completion.content); }
                         eprintln!("[MCP apply] Provider response received; validating rewrite and protected content");
+                        call["status"] = json!("response_received");
+                        call["usage"] = json!(completion.usage);
+                        call["response_model"] = json!(completion.model);
                         if let Some(usage) = completion.usage {
                             usage_trace.push(usage);
                         }
@@ -424,6 +435,8 @@ pub fn apply_fingerprint(
                     }
                     Err(error) => Err(error),
                 };
+            if outcome.is_ok() { call["status"] = json!("validated"); }
+            provenance.push(call);
             let (value, mut candidate) = match outcome {
                 Ok(pair) => pair,
                 Err(error) => {
@@ -577,6 +590,8 @@ pub fn apply_fingerprint(
         .iter()
         .map(|c| json!({"rule_or_field": c.rule_or_field, "reason": c.reason, "count": c.count}))
         .collect();
+
+    deviations.push(json!({"rule_or_field": "llm_provenance", "perplexity": level, "roster_seed": options.roster_seed, "variance_seed": variance_seed, "calls": provenance}));
 
     Ok(json!({
        "final_markdown": final_markdown,

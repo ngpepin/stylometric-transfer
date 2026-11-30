@@ -408,7 +408,8 @@
             "items": {
               "type": "object",
               "additionalProperties": true
-            }
+            },
+            "description": "Includes an llm_provenance record with per-call model and effective rewrite parameters; credentials and endpoint URLs are excluded. See deviations.schema.json for the detailed report schema."
           },
           "apply_stdout": {
             "type": "string"

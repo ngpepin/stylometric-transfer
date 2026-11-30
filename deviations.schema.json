@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stylometric transfer deviations report",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "if": {
+      "required": [
+        "rule_or_field"
+      ],
+      "properties": {
+        "rule_or_field": {
+          "const": "llm_provenance"
+        }
+      }
+    },
+    "then": {
+      "$ref": "#/$defs/LLMProvenance"
+    }
+  },
+  "$defs": {
+    "LLMProvenance": {
+      "type": "object",
+      "required": [
+        "rule_or_field",
+        "perplexity",
+        "roster_seed",
+        "variance_seed",
+        "calls"
+      ],
+      "properties": {
+        "rule_or_field": {
+          "const": "llm_provenance"
+        },
+        "perplexity": {
+          "type": "string"
+        },
+        "roster_seed": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "variance_seed": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "calls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "model",
+              "temperature",
+              "max_tokens",
+              "max_prompt_tokens",
+              "timeout_seconds",
+              "max_retries",
+              "think",
+              "chunk_index",
+              "recovery_depth",
+              "purpose",
+              "status"
+            ],
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "temperature": {
+                "type": "number"
+              },
+              "max_tokens": {
+                "type": "integer"
+              },
+              "max_prompt_tokens": {
+                "type": "integer"
+              },
+              "timeout_seconds": {
+                "type": "integer"
+              },
+              "max_retries": {
+                "type": "integer"
+              },
+              "think": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "chunk_index": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "recovery_depth": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "purpose": {
+                "type": "string",
+                "enum": [
+                  "rewrite",
+                  "json_repair",
+                  "pronoun_repair"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "attempted",
+                  "response_received",
+                  "validated"
+                ]
+              },
+              "response_model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "usage": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
