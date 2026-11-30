@@ -15,6 +15,13 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::time::Duration;
+
+/// Hard cap on an HTTP request (headers + body) so a bogus Content-Length
+/// cannot grow the buffer without bound.
+const MAX_HTTP_REQUEST: usize = 8 * 1024 * 1024;
+/// Per-read/per-write timeout so a stalled client cannot block a worker.
+const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// MCP protocol revision implemented by this server.
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -447,33 +454,58 @@ fn header_value(head: &str, name: &str) -> Option<String> {
     None
 }
 
+/// Read with an absolute deadline, preventing slow trickles from extending the request indefinitely.
+fn read_http_chunk(stream: &mut TcpStream, chunk: &mut [u8], deadline: std::time::Instant) -> Result<usize, String> {
+    let remaining = deadline.checked_duration_since(std::time::Instant::now())
+        .filter(|duration| !duration.is_zero())
+        .ok_or("HTTP request deadline exceeded")?;
+    stream.set_read_timeout(Some(remaining)).map_err(|e| e.to_string())?;
+    stream.read(chunk).map_err(|e| e.to_string())
+}
+
 /// Read one Content-Length-delimited request and return a JSON-RPC response.
 fn handle_http_connection(stream: &mut TcpStream, config: &LlmConfig) -> Result<(), String> {
+    stream
+        .set_read_timeout(Some(HTTP_IO_TIMEOUT))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(HTTP_IO_TIMEOUT))
+        .map_err(|e| e.to_string())?;
+    let deadline = std::time::Instant::now() + HTTP_IO_TIMEOUT;
     let mut buffer: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
     let header_end = loop {
         if let Some(pos) = find_header_end(&buffer) {
             break pos;
         }
-        let read = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        let read = read_http_chunk(stream, &mut chunk, deadline)?;
         if read == 0 {
-            return Ok(());
+            return if buffer.is_empty() { Ok(()) } else { Err("incomplete HTTP request headers".into()) };
         }
         buffer.extend_from_slice(&chunk[..read]);
-        if buffer.len() > 8 * 1024 * 1024 {
+        // Enforce the cap in the header loop as well as the body loop.
+        if buffer.len() > MAX_HTTP_REQUEST {
             return Err("request too large".to_string());
         }
     };
     let head = String::from_utf8_lossy(&buffer[..header_end]).to_string();
     let length: usize = header_value(&head, "Content-Length")
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0);
+        .ok_or("missing Content-Length")?
+        .parse()
+        .map_err(|_| "invalid Content-Length")?;
+    // Reject an oversized declared body before reading any of it.
+    if length > MAX_HTTP_REQUEST || header_end.saturating_add(length) > MAX_HTTP_REQUEST {
+        return Err("request too large".to_string());
+    }
     while buffer.len() < header_end + length {
-        let read = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        let read = read_http_chunk(stream, &mut chunk, deadline)?;
         if read == 0 {
-            break;
+            return Err("incomplete HTTP request body".into());
         }
         buffer.extend_from_slice(&chunk[..read]);
+        if buffer.len() > MAX_HTTP_REQUEST {
+            return Err("request too large".to_string());
+        }
     }
     let end = (header_end + length).min(buffer.len());
     let body = &buffer[header_end..end];
@@ -497,17 +529,70 @@ fn handle_http_connection(stream: &mut TcpStream, config: &LlmConfig) -> Result<
     Ok(())
 }
 
+#[cfg(test)]
+mod http_robustness_tests {
+    use super::*;
+
+    fn exchange(request: &[u8]) -> Result<(), String> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(address).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        client.write_all(request).unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        handle_http_connection(&mut server, &LlmConfig::default())
+    }
+
+    #[test]
+    fn rejects_truncated_headers_and_body() {
+        assert!(exchange(b"POST / HTTP/1.1\r\n").unwrap_err().contains("incomplete"));
+        assert!(exchange(b"POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\n{}").unwrap_err().contains("incomplete"));
+    }
+
+    #[test]
+    fn rejects_oversized_and_invalid_lengths() {
+        assert!(exchange(b"POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n").unwrap_err().contains("too large"));
+        assert!(exchange(b"POST / HTTP/1.1\r\nContent-Length: abc\r\n\r\n").is_err());
+        assert!(exchange(b"POST / HTTP/1.1\r\n\r\n").is_err());
+    }
+
+    #[test]
+    fn expired_deadline_does_not_wait_for_client() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        let mut buffer = [0u8; 8];
+        assert!(read_http_chunk(&mut server, &mut buffer, std::time::Instant::now()).unwrap_err().contains("deadline"));
+    }
+}
+
 /// Serve JSON-RPC over a minimal HTTP/1.1 listener (one request per connection).
 pub fn serve_http(bind: &str, config: &LlmConfig) -> Result<(), String> {
     let listener = TcpListener::bind(bind).map_err(|e| format!("cannot bind {bind}: {e}"))?;
     println!("{SERVER_NAME} listening on http://{bind}");
+    // Bound both concurrent workers and queued connections. Backpressure is
+    // applied to the listener when the queue fills rather than spawning
+    // an unlimited number of threads.
+    const WORKERS: usize = 8;
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<TcpStream>(WORKERS * 2);
+    let receiver = std::sync::Arc::new(std::sync::Mutex::new(receiver));
+    for _ in 0..WORKERS {
+        let receiver = receiver.clone();
+        let config = config.clone();
+        std::thread::spawn(move || loop {
+            let stream = {
+                let queue = receiver.lock().unwrap_or_else(|e| e.into_inner());
+                queue.recv()
+            };
+            let Ok(mut stream) = stream else { break };
+            if let Err(e) = handle_http_connection(&mut stream, &config) {
+                eprintln!("request error: {e}");
+            }
+        });
+    }
     for stream in listener.incoming() {
         match stream {
-            Ok(mut stream) => {
-                if let Err(e) = handle_http_connection(&mut stream, config) {
-                    eprintln!("request error: {e}");
-                }
-            }
+            Ok(stream) => sender.send(stream).map_err(|_| "HTTP workers stopped")?,
             Err(e) => eprintln!("connection error: {e}"),
         }
     }

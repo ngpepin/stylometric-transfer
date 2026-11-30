@@ -115,6 +115,24 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn embedded_schema_uses_supported_keywords() {
+        fn audit(schema: &Value) {
+            let Some(fields) = schema.as_object() else { return; };
+            for (key, value) in fields {
+                match key.as_str() {
+                    "$schema" | "$id" | "title" | "description" | "type" | "$ref" | "minimum" | "maximum" | "enum" | "required" | "pattern" => {},
+                    "properties" | "definitions" | "$defs" => {
+                        for child in value.as_object().expect("schema map").values() { audit(child); }
+                    }
+                    "items" | "additionalProperties" => audit(value),
+                    _ => panic!("unsupported schema keyword: {key}"),
+                }
+            }
+        }
+        audit(&SCHEMA);
+    }
+
+    #[test]
     fn rejects_invalid_fields() {
         let errors = validate(
             &json!({"schema_version":"bad","profile_id":123,"measurements":{"sentence":{"length_words":{"histogram_p":[1.5]}}},"controls":{"copyright_sensitive":false}}),

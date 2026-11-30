@@ -10,8 +10,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
-BIN="target/release/stylometric-mcp"
-STAMP="target/.build-stamp"
+TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+BIN="${TARGET_DIR}/release/stylometric-mcp"
+STAMP="${TARGET_DIR}/.build-stamp"
 HOST="${STYLO_MCP_HOST:-127.0.0.1}"
 # 8791 matches db-priv/stylo-mcp.sh; 8765 is the fingerprint_api.py default.
 PORT="${STYLO_MCP_PORT:-8791}"
@@ -43,6 +44,7 @@ Options:
   -q, --quiet             only print warnings and errors
       --offline           force cargo --offline (default: try offline first)
       --online            never pass cargo --offline
+      --check             report runtime prerequisites without building or launching
   -h, --help              show this help
 
 Environment: STYLO_MCP_HOST, STYLO_MCP_PORT, STYLO_MCP_CONFIG,
@@ -54,6 +56,7 @@ log() { [ "${QUIET}" = 1 ] || printf '%s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 CARGO_MODE="auto"
+CHECK_ONLY=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -f|--force) FORCE=1 ;;
@@ -61,6 +64,7 @@ while [ "$#" -gt 0 ]; do
     -q|--quiet) QUIET=1 ;;
     --offline) CARGO_MODE="offline" ;;
     --online) CARGO_MODE="online" ;;
+    --check|--dry-run) CHECK_ONLY=1 ;;
     -h|--help) usage; exit 0 ;;
     -c|--config)
       [ "$#" -ge 2 ] || die "$1 requires a value"
@@ -80,6 +84,23 @@ while [ "$#" -gt 0 ]; do
 done
 
 [[ "${PORT}" =~ ^[0-9]+$ ]] || die "invalid port: ${PORT}"
+if [[ "${CHECK_ONLY}" == 1 ]]; then
+  missing=()
+  for component in cargo rustc curl jq; do
+    command -v "$component" >/dev/null 2>&1 || missing+=("$component")
+  done
+  if (( ${#missing[@]} > 0 )); then
+    printf 'host_compatibility_uncertain: missing prerequisites: %s\n' "${missing[*]}"
+    exit 3
+  fi
+  if ! cargo metadata --offline --locked --format-version 1 >/dev/null 2>&1; then
+    printf '%s\n' 'host_compatibility_uncertain: offline dependency resolution unavailable'
+    exit 3
+  fi
+  printf '%s\n' 'host_compatibility_uncertain: prerequisites found; compiler and native compatibility require a build'
+  exit 3
+fi
+export CARGO_TARGET_DIR="${TARGET_DIR}"
 command -v cargo >/dev/null 2>&1 || die "cargo not found in PATH"
 command -v curl  >/dev/null 2>&1 || die "curl not found in PATH"
 command -v jq    >/dev/null 2>&1 || die "jq not found in PATH"

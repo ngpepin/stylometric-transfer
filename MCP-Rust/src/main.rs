@@ -35,10 +35,12 @@ USAGE:
   stylometric-mcp fingerprint --input FILE [--title T] [--profile-id ID]
                              [--author-name N] [--fiction|--non-fiction]
                              [--out FILE] [--store] [--scaffold]
+                             [--excerpt-words N] [--max-prompt-tokens N]
   stylometric-mcp apply --fingerprint FILE --input FILE [--out FILE]
                         [--1st-person|--2nd-person|--3rd-person]
  [--author-name N] [--perplexity LEVEL]
  [--roster-model MODEL ...] [--roster-seed N]
+                        [--variance-seed N] [--max-prompt-tokens N]
  stylometric-mcp validate --fingerprint FILE
  stylometric-mcp --help | --version
 
@@ -54,6 +56,7 @@ CONFIG:
 fn next_value(args: &[String], index: &mut usize) -> Result<String, String> {
     *index += 1;
     args.get(*index)
+        .filter(|value| !value.starts_with('-'))
         .cloned()
         .ok_or_else(|| "missing value for flag".to_string())
 }
@@ -127,6 +130,7 @@ fn run_fingerprint(args: &[String], config: &llm::LlmConfig) -> Result<(), Strin
     let mut profile_id = "profile".to_string();
     let mut author_name = "author".to_string();
     let mut should_store = false;
+    let mut excerpt_words = 1200usize;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -134,6 +138,10 @@ fn run_fingerprint(args: &[String], config: &llm::LlmConfig) -> Result<(), Strin
             "--profile-id" => profile_id = next_value(args, &mut index)?,
             "--author-name" => author_name = next_value(args, &mut index)?,
             "--store" => should_store = true,
+            "--excerpt-words" => {
+                excerpt_words = next_value(args, &mut index)?.parse::<usize>().map_err(|_| "invalid excerpt word count")?;
+                if excerpt_words == 0 { return Err("excerpt word count must be positive".into()); }
+            }
             _ => {}
         }
         index += 1;
@@ -150,7 +158,7 @@ fn run_fingerprint(args: &[String], config: &llm::LlmConfig) -> Result<(), Strin
         profile_id,
         author_name,
         fiction,
-        excerpt_words: 1200,
+        excerpt_words,
         allow_scaffold: flag_present(args, "--scaffold"),
     };
     let value = fingerprint::build_fingerprint(&documents, &options, config)?;
@@ -245,6 +253,36 @@ fn run_apply(args: &[String], config: &llm::LlmConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Validate command-specific flags before reading files or invoking providers.
+fn validate_cli_args(command: &str, args: &[String]) -> Result<(), String> {
+    let (values, switches): (&[&str], &[&str]) = match command {
+        "serve" | "stdio" => (&["--config", "-c"], &[]),
+        "http" => (&["--config", "-c", "--bind"], &[]),
+        "tools" => (&[], &[]),
+        "validate" => (&["--fingerprint", "-f"], &[]),
+        "fingerprint" => (&["--config", "-c", "--input", "-i", "--out", "-o", "--title", "--profile-id", "--author-name", "--excerpt-words", "--max-prompt-tokens"], &["--fiction", "--non-fiction", "--store", "--scaffold"]),
+        "apply" => (&["--config", "-c", "--input", "-i", "--out", "-o", "--fingerprint", "-f", "--author-name", "--perplexity", "--roster-model", "--variance-seed", "--roster-seed", "--max-prompt-tokens"], &["--1st-person", "--2nd-person", "--3rd-person"]),
+        _ => return Err(format!("unknown command: {command}")),
+    };
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        if values.contains(&flag) {
+            next_value(args, &mut index)?;
+        } else if !switches.contains(&flag) {
+            return Err(format!("unknown argument for {command}: {flag}"));
+        }
+        index += 1;
+    }
+    if flag_present(args, "--fiction") && flag_present(args, "--non-fiction") {
+        return Err("conflicting fiction switches".into());
+    }
+    if ["--1st-person", "--2nd-person", "--3rd-person"].iter().filter(|flag| flag_present(args, flag)).count() > 1 {
+        return Err("conflicting narrative voice switches".into());
+    }
+    Ok(())
+}
+
 /// Dispatch CLI commands and propagate errors to the process entry point.
 fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
@@ -261,6 +299,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         _ => {}
     }
+    validate_cli_args(&args[0], &args[1..])?;
     // Schema validation is local and does not require an LLM configuration.
     if args[0] == "validate" {
         let index = args
@@ -282,7 +321,19 @@ fn run(args: &[String]) -> Result<(), String> {
             Err("fingerprint validation failed".into())
         };
     }
-    let config = load_config(&args[1..])?;
+    let mut config = load_config(&args[1..])?;
+    let mut index = 1;
+    while index < args.len() {
+        if args[index] == "--max-prompt-tokens" {
+            config.max_prompt_tokens = next_value(args, &mut index)?.parse::<u64>().map_err(|_| "invalid prompt token budget")?;
+            for provider in &mut config.providers {
+                provider.max_prompt_tokens = config.max_prompt_tokens;
+            }
+        }
+        index += 1;
+    }
+    // Validate connection config at startup so a bad tunable fails fast.
+    llm::validate_config(&config)?;
     match args[0].as_str() {
         "serve" | "stdio" => mcp::serve_stdio(&config),
         "http" => {
@@ -309,8 +360,31 @@ fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn rejects_unknown_missing_and_conflicting_flags() {
+        assert!(validate_cli_args("apply", &args(&["--typo"])).is_err());
+        assert!(validate_cli_args("fingerprint", &args(&["--input", "--store"])).is_err());
+        assert!(validate_cli_args("fingerprint", &args(&["--fiction", "--non-fiction"])).is_err());
+        assert!(validate_cli_args("apply", &args(&["--1st-person", "--3rd-person"])).is_err());
+        assert!(validate_cli_args("fingerprint", &args(&["--input", "document.md", "--excerpt-words", "500", "--max-prompt-tokens", "12000"])).is_ok());
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Fail fast on a malformed embedded resource instead of panicking mid-run.
+    if let Err(message) = resources::prewarm() {
+        eprintln!("error: {message}");
+        std::process::exit(1);
+    }
     if let Err(message) = run(&args) {
         eprintln!("error: {message}");
         std::process::exit(1);

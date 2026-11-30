@@ -5,7 +5,7 @@
 //! and every deterministic rule reads the embedded tunables/spelling data.
 
 use crate::filters;
-use crate::llm::{chat_completions, parse_json_lenient, LlmConfig, Message};
+use crate::llm::{chat_completions_budgeted, parse_json_lenient, LlmConfig, Message, RetryBudget};
 use crate::measurements::compute_measurements;
 use crate::postprocess::{apply_mandatory_humanizer, load_mandatory};
 use crate::resources;
@@ -112,14 +112,21 @@ fn build_apply_prompt(
     let system = resources::prompt("apply", "system").unwrap_or(
         "You rewrite text to match an explicit style fingerprint while preserving meaning.",
     );
-    let template = resources::prompt_group("apply")
-        .and_then(|group| group.get("user"))
-        .map(Value::to_string)
-        .unwrap_or_default();
-    let fingerprint_text =
-        serde_json::to_string_pretty(fingerprint).unwrap_or_else(|_| "{}".to_string());
-    let measurements_text =
-        serde_json::to_string_pretty(measurements).unwrap_or_else(|_| "{}".to_string());
+    static TEMPLATE: once_cell::sync::Lazy<String> = once_cell::sync::Lazy::new(|| {
+        resources::prompt_group("apply")
+            .and_then(|group| group.get("user"))
+            .map(Value::to_string)
+            .unwrap_or_default()
+    });
+    let template = TEMPLATE.as_str();
+    // Preserve style-bearing fields while omitting audit-only snapshots.
+    // The full fingerprint remains available to deterministic scoring.
+    let mut prompt_fingerprint = fingerprint.clone();
+    if let Some(extraction) = prompt_fingerprint.pointer_mut("/metadata/extraction").and_then(Value::as_object_mut) {
+        extraction.remove("tunables_snapshot");
+    }
+    let fingerprint_text = prompt_fingerprint.to_string();
+    let measurements_text = measurements.to_string();
 
     let mut voice = String::new();
     if let Some(person) = options.person {
@@ -131,14 +138,16 @@ fn build_apply_prompt(
         }
     }
 
-    let user = format!(
-        "{template}\n\nFINGERPRINT:\n{fingerprint}\n\nINPUT_MEASUREMENTS:\n{measurements}\n{voice}\n\nTEXT_TO_REWRITE:\n{chunk}",
-        template = template,
-        fingerprint = fingerprint_text,
-        measurements = measurements_text,
-        voice = voice,
-        chunk = chunk,
-    );
+    // Assemble the JSON template and runtime inputs explicitly.
+    let mut user = String::with_capacity(template.len() + fingerprint_text.len() + chunk.len() + 256);
+    user.push_str(template);
+    user.push_str("\n\nFINGERPRINT:\n");
+    user.push_str(&fingerprint_text);
+    user.push_str("\n\nINPUT_MEASUREMENTS:\n");
+    user.push_str(&measurements_text);
+    user.push_str(&voice);
+    user.push_str("\n\nTEXT_TO_REWRITE:\n");
+    user.push_str(chunk);
     vec![Message::system(system), Message::user(user)]
 }
 
@@ -236,7 +245,7 @@ pub fn apply_fingerprint(
         )
     });
     let (masked, masks) = mask_all(markdown, preserve_quotes);
-    let max_tokens = resources::tunable_u64(&["chunking", "max_input_tokens"], 5750) as usize;
+    let max_tokens = resources::tunable_u64(&["chunking", "max_input_tokens"], 5750).min(config.max_prompt_tokens) as usize;
     let level = options
         .perplexity
         .as_deref()
@@ -264,11 +273,12 @@ pub fn apply_fingerprint(
     });
     // Derive the chunk budget from corpus variability and the selected variation preset.
     let factor = crate::variance::factor(fingerprint, &tunables["chunking"]["variance_aware"]);
-    let budget = ((max_tokens as f64 * factor) as usize).max(200);
+    let provider_limit = roster.iter().map(|provider| provider.max_prompt_tokens).min().unwrap_or(config.max_prompt_tokens) as usize;
+    let budget = ((max_tokens as f64 * factor) as usize).max(1).min(provider_limit);
     let perturbing = controller["enabled"].as_bool() == Some(true)
         || variance["enabled"].as_bool() == Some(true);
     let budget = if perturbing {
-        budget.min(estimate.div_ceil(min_chunks.max(1)).max(200))
+        budget.min(estimate.div_ceil(min_chunks.max(1)).max(1))
     } else {
         budget
     };
@@ -287,6 +297,9 @@ pub fn apply_fingerprint(
         .max_retries
         .unwrap_or_else(|| resources::tunable_u64(&["style_retry", "max_retries"], 1) as u32);
 
+    // One shared pool of additional attempts across the entire rewrite. Every
+    // chunk still receives an initial attempt even after retries are exhausted.
+    let mut retry_budget = RetryBudget::new(config.max_retries.saturating_add(retries));
     let mut rewritten = String::new();
     let mut deviations: Vec<Value> = Vec::new();
 
@@ -307,8 +320,12 @@ pub fn apply_fingerprint(
         let mut best_text = chunk.clone();
         let mut best_score = -1.0_f64;
         let mut best_deviations = Vec::new();
+        let mut chunk_error: Option<String> = None;
+        // Serialize invariant chunk data once, not once per style retry.
+        let base_messages = build_apply_prompt(&chunk_fp, &measurements, chunk, options);
         loop {
-            let mut messages = build_apply_prompt(&chunk_fp, &measurements, chunk, options);
+            if attempt > 0 && !retry_budget.take() { break; }
+            let mut messages = base_messages.clone();
             if !overlay.is_null() {
                 messages[1]
                     .content
@@ -326,22 +343,51 @@ pub fn apply_fingerprint(
             if summary_enabled && !summary.is_empty() {
                 messages[1].content.push_str(&format!("\n\nPREVIOUS_CHUNK_CONTEXT (context only; do not repeat or add these facts to this chunk):\n{summary}"));
             }
-            let completion = chat_completions(
-                config,
-                &messages,
-                Some(config.scaled_temperature(multiplier)),
-            )?;
-            if let Some(usage) = completion.usage {
-                usage_trace.push(usage);
-            }
-            let value = parse_json_lenient(&completion.content)
-                .ok_or_else(|| "LLM returned invalid rewrite JSON".to_string())?;
-            let mut candidate = extract_markdown(&value)?;
-            if candidate.trim().is_empty() && !chunk.trim().is_empty() {
-                return Err("LLM returned an empty rewrite for non-empty input".to_string());
-            }
-            // Reject damaged protected content before scoring or accepting the candidate.
-            validate_placeholders(chunk, &candidate, &masks)?;
+            // Any failure for this attempt (transport, unparseable JSON, missing
+            // markdown, damaged placeholders) is recoverable: record it, count the
+            // attempt, and retry or fall back rather than aborting the whole run.
+            let outcome: Result<(Value, String), String> =
+                match chat_completions_budgeted(
+                    config,
+                    &messages,
+                    Some(config.scaled_temperature(multiplier)),
+                    &mut retry_budget,
+                ) {
+                    Ok(completion) => {
+                        if let Some(usage) = completion.usage {
+                            usage_trace.push(usage);
+                        }
+                        parse_json_lenient(&completion.content)
+                            .ok_or_else(|| "LLM returned invalid rewrite JSON".to_string())
+                            .and_then(|value| {
+                                let markdown = extract_markdown(&value)?;
+                                if markdown.trim().is_empty() && !chunk.trim().is_empty() {
+                                    return Err(
+                                        "LLM returned an empty rewrite for non-empty input"
+                                            .to_string(),
+                                    );
+                                }
+                                // Reject damaged protected content before scoring or accepting.
+                                validate_placeholders(chunk, &markdown, &masks)?;
+                                Ok((value, markdown))
+                            })
+                    }
+                    Err(error) => Err(error),
+                };
+            let (value, mut candidate) = match outcome {
+                Ok(pair) => pair,
+                Err(error) => {
+                    let permanent = error.starts_with("LLM prompt exceeds max_prompt_tokens")
+                        || (400..500).filter(|status| *status != 429).any(|status| error.starts_with(&format!("LLM call failed ({status}):")));
+                    chunk_error = Some(error);
+                    if permanent { break; }
+                    attempt += 1;
+                    if attempt > retries {
+                        break;
+                    }
+                    continue;
+                }
+            };
             let mut variance_ops = Vec::new();
             if variance["enabled"].as_bool() == Some(true) {
                 let seed = variance_seed
@@ -352,9 +398,14 @@ pub fn apply_fingerprint(
                     .as_f64()
                     .or_else(|| variance["max_ops_per_1000w"].as_f64())
                     .unwrap_or(0.0);
-                (candidate, variance_ops) =
+                let (perturbed, operations) =
                     crate::variance::perturb(&candidate, seed, rate, &variance["allowed_ops"]);
-                validate_placeholders(chunk, &candidate, &masks)?;
+                // A perturbation that damages a placeholder is recoverable: discard the
+                // ops and fall back to the unperturbed candidate instead of aborting.
+                if validate_placeholders(chunk, &perturbed, &masks).is_ok() {
+                    candidate = perturbed;
+                    variance_ops = operations;
+                }
             }
             feedback = if controller["feedback_enabled"].as_bool() == Some(true) {
                 crate::variance::feedback(&overlay, &candidate, controller)
@@ -388,9 +439,21 @@ pub fn apply_fingerprint(
                 break;
             }
         }
-        // Carry a bounded excerpt of the original chunk forward as continuity context.
+        // If every attempt failed, keep the original chunk (already `best_text`) and
+        // record the deviation instead of discarding previously completed chunks.
+        if best_score < 0.0 {
+            if let Some(error) = chunk_error {
+                deviations.push(json!({
+                    "rule_or_field": "apply.chunk",
+                    "reason": format!("chunk {index} could not be rewritten; original text preserved: {error}"),
+                    "chunk_index": index
+                }));
+            }
+        }
+        // Carry a bounded excerpt of the rewrite forward as continuity context.
+        // Summarising the source chunk would feed the model pre-rewrite text.
         if summary_enabled {
-            summary = chunk
+            summary = best_text
                 .split_whitespace()
                 .rev()
                 .take(summary_words)
@@ -506,6 +569,124 @@ mod tests {
         assert!(messages[1].content.contains("output_format"));
         assert!(messages[1].content.contains("Preserve meaning strictly"));
         assert!(messages[1].content.contains("Sample text."));
+    }
+
+    #[test]
+    fn compact_prompt_preserves_style_constraints_and_omits_audit_snapshot() {
+        let fingerprint = json!({
+            "metadata": {"extraction": {"model": "test", "tunables_snapshot": {"audit_marker": "x".repeat(16000)}}},
+            "targets": {"sentence": {"length_words_mean": {"target": [10, 20]}}},
+            "controls": {"copyright_sensitive": true},
+            "lexicon": {"avoid_words": ["example"]}
+        });
+        let messages = build_apply_prompt(&fingerprint, &json!({}), "Sample text.", &ApplyOptions::default());
+        let body = &messages[1].content;
+        assert!(!body.contains("audit_marker"));
+        assert!(!body.contains("tunables_snapshot"));
+        assert!(body.contains("length_words_mean"));
+        assert!(body.contains("copyright_sensitive"));
+        assert!(body.contains("avoid_words"));
+        assert!(fingerprint.pointer("/metadata/extraction/tunables_snapshot").is_some());
+        assert!(text::estimate_tokens(body) < text::estimate_tokens(&fingerprint.to_string()));
+    }
+
+    #[test]
+    fn rewrite_prompt_does_not_double_inject_template_braces() {
+        // The embedded `apply.user` is a JSON object. Its braces must survive
+        // verbatim and must never be re-interpreted as `format!` placeholders.
+        let messages = build_apply_prompt(
+            &json!({"profile_id": "p"}),
+            &json!({"total_words": 3}),
+            "Sample text.",
+            &ApplyOptions::default(),
+        );
+        let body = &messages[1].content;
+        // Template survived as valid JSON with its structure intact.
+        assert!(body.contains("\"output_format\""));
+        assert!(body.contains("\"final_markdown\""));
+        // The injected payload appears exactly once, and not inside the template.
+        assert_eq!(body.matches("FINGERPRINT:").count(), 1);
+        assert_eq!(body.matches("TEXT_TO_REWRITE:").count(), 1);
+        assert!(body.contains("\"profile_id\":\"p\""));
+        assert!(body.contains("\"total_words\":3"));
+    }
+
+    #[test]
+    fn insufficient_prompt_budget_preserves_source_without_network() {
+        let config = crate::llm::LlmConfig {
+            max_prompt_tokens: 1,
+            max_retries: 0,
+            ..Default::default()
+        };
+        let options = ApplyOptions {
+            max_retries: Some(0),
+            fiction: Some(false),
+            ..Default::default()
+        };
+        let result = apply_fingerprint(&json!({}), "A finding.", &config, &options).unwrap();
+        assert!(result["deviations"].as_array().unwrap().iter().any(|d| d["rule_or_field"] == "apply.chunk"));
+    }
+
+    #[test]
+    fn chunk_failure_preserves_completed_chunks_and_records_deviation() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        // First request succeeds, subsequent requests return unparseable JSON so
+        // the second chunk exhausts its retry budget.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for call in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0u8; length];
+                reader.read_exact(&mut body).unwrap();
+                let content = if call == 0 {
+                    json!({"final_markdown": "First chunk rewritten.", "deviations": []})
+                        .to_string()
+                } else {
+                    "not json at all".to_string()
+                };
+                let output = json!({"choices": [{"message": {"content": content}}]}).to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", output.len(), output).unwrap();
+            }
+        });
+        let config = crate::llm::LlmConfig {
+            base_url: format!("http://{address}"),
+            model: "mock-model".into(),
+            max_retries: 0,
+            timeout_seconds: 5,
+            ..Default::default()
+        };
+        let options = ApplyOptions {
+            max_retries: Some(0),
+            fiction: Some(false),
+            ..Default::default()
+        };
+        let markdown = format!("{}\n\n{}", "alpha ".repeat(400), "beta ".repeat(400));
+        let result = apply_fingerprint(&json!({}), &markdown, &config, &options).unwrap();
+        server.join().unwrap();
+        assert_eq!(result["chunks"], 2);
+        let final_markdown = result["final_markdown"].as_str().unwrap();
+        assert!(final_markdown.contains("First chunk rewritten."));
+        // The failed chunk keeps its original text instead of aborting the run.
+        assert!(final_markdown.contains("beta beta"));
+        let deviations = result["deviations"].as_array().unwrap();
+        assert!(deviations.iter().any(|d| d["rule_or_field"] == "apply.chunk"));
     }
 }
 

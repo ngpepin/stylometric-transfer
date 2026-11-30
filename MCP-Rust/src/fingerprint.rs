@@ -4,7 +4,7 @@
 //! Python tree. Prompts come from the embedded `resources/prompts.json`.
 
 use crate::filters::{self, QuoteMode};
-use crate::llm::{chat_completions, parse_json_lenient, LlmConfig, Message};
+use crate::llm::{chat_completions_budgeted, parse_json_lenient, LlmConfig, Message, RetryBudget};
 use crate::measurements::compute_measurements;
 use crate::resources;
 use crate::text;
@@ -202,7 +202,8 @@ pub fn build_fingerprint(
         .join("\n\n");
     let fiction = is_fiction(&corpus, options.fiction);
     let mut measurements = corpus_measurements(documents, fiction);
-    if let Err(error) = rank_lexical_candidates(&mut measurements, config) {
+    let mut retry_budget = RetryBudget::new(config.max_retries);
+    if let Err(error) = rank_lexical_candidates(&mut measurements, config, &mut retry_budget) {
         if !options.allow_scaffold {
             return Err(error);
         }
@@ -226,7 +227,7 @@ pub fn build_fingerprint(
         }
     }
     let completion =
-        match synthesize_batches(options, documents, &measurements, &parts, fiction, config) {
+        match synthesize_batches_budgeted(options, documents, &measurements, &parts, fiction, config, &mut retry_budget) {
             Ok(completion) => completion,
             Err(error) if options.allow_scaffold => {
                 eprintln!("warning: LLM call failed ({error}); using deterministic scaffold");
@@ -285,15 +286,28 @@ pub(crate) fn synthesize_batches(
     fiction: bool,
     config: &LlmConfig,
 ) -> Result<Value, String> {
+    let mut retry_budget = RetryBudget::new(config.max_retries);
+    synthesize_batches_budgeted(options, documents, measurements, parts, fiction, config, &mut retry_budget)
+}
+
+fn synthesize_batches_budgeted(
+    options: &FingerprintOptions,
+    documents: &[Document],
+    measurements: &Value,
+    parts: &[String],
+    fiction: bool,
+    config: &LlmConfig,
+    retry_budget: &mut RetryBudget,
+) -> Result<Value, String> {
     let budget = config.max_prompt_tokens as usize;
     let prompt = |excerpt: &str| {
         build_fingerprint_prompt(options, documents, measurements, excerpt, fiction)
     };
-    if message_tokens(&prompt("")) >= budget {
+    let base_tokens = message_tokens(&prompt(""));
+    if base_tokens >= budget {
         return Err("Fingerprint prompt metadata and measurements exceed max_prompt_tokens; increase the configured budget".into());
     }
     // Reserve space for the fixed prompt before allocating tokens to excerpts.
-    let base_tokens = message_tokens(&prompt(""));
     let mut batches = Vec::new();
     let mut current = String::new();
     for part in parts {
@@ -321,11 +335,11 @@ pub(crate) fn synthesize_batches(
     if !current.trim().is_empty() || batches.is_empty() {
         batches.push(current.trim_end().to_string());
     }
-    let request = |messages: &[Message]| -> Result<Value, String> {
+    let mut request = |messages: &[Message]| -> Result<Value, String> {
         if message_tokens(messages) > budget {
             return Err("Fingerprint synthesis or merge exceeds max_prompt_tokens".into());
         }
-        let completion = chat_completions(config, messages, None)
+        let completion = chat_completions_budgeted(config, messages, None, retry_budget)
             .map_err(|e| format!("fingerprint synthesis or merge: {e}"))?;
         parse_json_lenient(&completion.content)
             .filter(Value::is_object)
@@ -335,8 +349,8 @@ pub(crate) fn synthesize_batches(
     let mut merged = request(&prompt(&batches[0]))?;
     for batch in batches.iter().skip(1) {
         let mut next = request(&prompt(batch))?;
-        merged.as_object_mut().unwrap().remove("measurements");
-        next.as_object_mut().unwrap().remove("measurements");
+        merged.as_object_mut().ok_or("invalid merged fingerprint object")?.remove("measurements");
+        next.as_object_mut().ok_or("invalid partial fingerprint object")?.remove("measurements");
         let mut user = resources::prompt_group("merge")
             .and_then(|g| g.get("user"))
             .cloned()
@@ -361,7 +375,7 @@ pub(crate) fn synthesize_batches(
 }
 
 /// Ask the model to rank lexical candidates and discard unsuitable common phrases.
-fn rank_lexical_candidates(measurements: &mut Value, config: &LlmConfig) -> Result<(), String> {
+fn rank_lexical_candidates(measurements: &mut Value, config: &LlmConfig, retry_budget: &mut RetryBudget) -> Result<(), String> {
     let mut phrases = Vec::new();
     for (key, ngram) in [("bigrams_top", 2), ("trigrams_top", 3)] {
         if let Some(items) = measurements["common_phrases"][key].as_array() {
@@ -386,7 +400,7 @@ fn rank_lexical_candidates(measurements: &mut Value, config: &LlmConfig) -> Resu
     if message_tokens(&messages) > config.max_prompt_tokens as usize {
         return Err("Lexical validation exceeds prompt budget".into());
     }
-    let response = chat_completions(config, &messages, None)
+    let response = chat_completions_budgeted(config, &messages, None, retry_budget)
         .map_err(|e| format!("lexical validation: {e}"))?;
     let result = parse_json_lenient(&response.content).ok_or("Invalid lexical validation JSON")?;
     if let Some(ranked) = result["ranked_rare_words"].as_array() {
@@ -432,10 +446,7 @@ fn rank_lexical_candidates(measurements: &mut Value, config: &LlmConfig) -> Resu
 
 /// Estimate the full chat prompt size, including message framing.
 fn message_tokens(messages: &[Message]) -> usize {
-    text::estimate_tokens_for_messages(
-        &messages
-            .iter()
-            .map(|m| (m.role.clone(), m.content.clone()))
-            .collect::<Vec<_>>(),
-    )
+    messages.iter().fold(2usize, |total, message| {
+        total.saturating_add(text::estimate_tokens(&message.content)).saturating_add(4)
+    })
 }

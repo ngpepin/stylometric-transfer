@@ -189,7 +189,12 @@ PolyForm Noncommercial 1.0.0 (matches the parent project).
 - `validate --fingerprint FILE`: validate against the embedded fingerprint schema and required safeguards; returns JSON and a nonzero exit code on invalid input.
 - `apply --perplexity LEVEL`: select default, low, medium, high or extreme variation guidance.
 - `apply --roster-model MODEL --roster-model MODEL`: rotate model IDs using configured providers, or the base endpoint for unlisted models. Optional `--roster-seed N` shuffles each roster cycle reproducibly. MCP apply accepts `perplexity`, `roster` and `roster_seed`.
-- Rolling context uses an extractive tail of the preceding input chunk, not an unverified generated summary.
+- Rolling context uses an extractive tail of the preceding accepted rewritten chunk, or its preserved source when rewriting fails.
+- `fingerprint --excerpt-words N` overrides the default excerpt size of 1200 words.
+- `fingerprint --max-prompt-tokens N` overrides the estimated synthesis and merge prompt budget. The same option on `apply` limits source chunk size and enforces an estimated complete-message budget before provider requests. Over-budget chunks retain their source and report a deviation; token estimates are not provider-specific tokenizer counts.
+- Unknown arguments, missing flag values and conflicting narrative switches are rejected.
+- Rewrite transport and style retries share a run-wide allowance. Failed chunks preserve their source and report a deviation.
+- These robustness changes await fresh Rust compilation and regression verification; see ISSUES.md.
 
 - `apply --variance-seed N` (MCP `variance_seed`): override the deterministic controller seed; zero requests a fresh seed.
 - Add `roster_file` to the operator-owned LLM connection JSON to load a roster relative to that file. The roster is an array of model strings or objects, optionally wrapped in a `roster` property. Objects can override `model`, `base_url`, `api_key`, `extra_headers`, token budgets, timeout, temperature and retry settings. Unspecified fields inherit the base configuration; explicitly set credentials for different providers.
