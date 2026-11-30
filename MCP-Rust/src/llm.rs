@@ -332,9 +332,7 @@ pub fn chat_completions_budgeted(
     budget: &mut RetryBudget,
 ) -> Result<Completion, String> {
     validate_config(cfg)?;
-    let estimated_tokens = messages.iter().fold(2usize, |total, message| {
-        total.saturating_add(crate::text::estimate_tokens(&message.content)).saturating_add(4)
-    });
+    let estimated_tokens = crate::text::estimate_tokens_for_messages(messages.iter().map(|m| m.content.as_str()));
     if estimated_tokens as u64 > cfg.max_prompt_tokens {
         return Err(format!("LLM prompt exceeds max_prompt_tokens: estimated {estimated_tokens}, limit {}", cfg.max_prompt_tokens));
     }
@@ -358,6 +356,7 @@ pub fn chat_completions_budgeted(
     let mut attempts_made = 0u32;
     for attempt in 0..=cfg.max_retries {
         attempts_made += 1;
+        eprintln!("[MCP provider] Request attempt {}: model {}; estimated prompt {}/{} tokens; output limit {} tokens", attempts_made, cfg.model, estimated_tokens, cfg.max_prompt_tokens, cfg.max_tokens);
         let mut req = agent
             .post(&url)
             .header("Content-Type", "application/json")
@@ -368,6 +367,7 @@ pub fn chat_completions_budgeted(
         match req.send_json(&payload) {
             Ok(mut resp) => {
                 let status = resp.status().as_u16();
+                eprintln!("[MCP provider] HTTP response: {}", status);
                 let body = resp
                     .body_mut()
                     .read_to_string()
@@ -424,6 +424,7 @@ pub fn chat_completions_budgeted(
             let backoff =
                 (cfg.backoff_base_seconds * 2f64.powi(attempt as i32)).min(cfg.backoff_max_seconds);
             let jitter = rand::random::<f64>() * backoff * 0.2;
+            eprintln!("[MCP provider] Retrying after {:.1}s backoff (attempt {})", backoff + jitter, attempts_made + 1);
             std::thread::sleep(Duration::from_millis(((backoff + jitter) * 1000.0) as u64));
         }
     }

@@ -76,6 +76,10 @@ compliance score to stderr.
 
 ---
 
+## Installation and server lifecycle
+
+Run `./install-update.sh` from this directory to build or update the executable without launching a server. Use `./install-update.sh --force` (or `-f`) to force recompilation of the MCP package while retaining cached dependencies. Run `./run-server.sh` separately to start and health-check the HTTP server; add `--keep-running` to leave it running. MCP stdio clients launch their own subprocesses.
+
 ## MCP server
 
 JSON-RPC 2.0, server name `stylometric-mcp`. Initialization recognizes protocol

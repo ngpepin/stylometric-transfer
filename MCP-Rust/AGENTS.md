@@ -143,3 +143,7 @@ Updated November 27, 2026.
 - Previous Hermes SDK and OpenClaw tool discovery checks passed. Full agent-driven workflow remains unverified.
 
 See BENCHMARKS.md for historical performance results; the latest changes have not been benchmarked.
+
+### Script lifecycle
+
+`install-update.sh` is build-only and must never launch or contact an MCP server. Use `run-server.sh` for HTTP startup and health checks; stdio clients manage their own server processes.

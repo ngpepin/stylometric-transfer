@@ -36,7 +36,7 @@ For installation, configuration and usage, continue with the Python reference se
 
 ### Rust MCP: start here for agent integration
 
-[`MCP-Rust/`](MCP-Rust/) contains `stylometric-mcp`, an independently runnable Rust implementation intended for MCP clients such as Hermes and OpenClaw. Its five MCP tools are `fingerprint`, `apply`, `rate`, `similarity` and `get_fingerprint`. It also provides direct fingerprinting, rewriting and schema-validation commands.
+[`MCP-Rust/`](MCP-Rust/) contains `stylometric-mcp`, an independently runnable Rust implementation intended for MCP clients such as Hermes and OpenClaw. Its six MCP tools are `fingerprint`, `apply`, `rate`, `similarity`, `get_fingerprint` and `parse_humanizer_guidelines`. It also provides direct fingerprinting, rewriting and schema-validation commands.
 
 From the repository root, build and inspect the server:
 
@@ -44,6 +44,8 @@ From the repository root, build and inspect the server:
 cargo build --manifest-path MCP-Rust/Cargo.toml --release
 ./MCP-Rust/target/release/stylometric-mcp tools
 ```
+
+Alternatively, run `MCP-Rust/install-update.sh` to build or update the executable without starting a server. Use `MCP-Rust/run-server.sh` for a separate HTTP health check, or add `--keep-running` to leave that server running.
 
 An OpenAI-compatible LLM endpoint is required for normal fingerprint synthesis and rewriting; deterministic rating and similarity do not require inference. The Rust executable embeds prompts, tunables, spelling rules and lexical resources rather than depending on the Python source tree at runtime.
 
@@ -54,7 +56,7 @@ An OpenAI-compatible LLM endpoint is required for normal fingerprint synthesis a
 ./scripts/show_fingerprint_MCP.sh fingerprint.json -o dashboard.html
 ```
 
-Both wrappers launch a private stdio MCP subprocess, initialize it, discover its tools, report progress on stderr, and shut it down when finished or interrupted. No listening port or agent registration is required. The release executable is built offline on first use if missing; rebuild it after changing Rust sources. `STYLO_MCP_BIN` selects an alternative executable and `STYLO_MCP_TIMEOUT` sets the tool-request timeout in seconds (default 3600).
+Both wrappers launch a private stdio MCP subprocess, initialize it, discover its tools, report progress on stderr, and shut it down when finished or interrupted. Progress is emitted to stderr as each stage completes, including input preparation, protected regions, chunk counts, model selection, rewrite attempts, estimated prompt tokens, HTTP responses, retry backoff, compliance scores, post-processing and dashboard output. A heartbeat reports elapsed time during long tool calls. No listening port or agent registration is required. The release executable is built offline on first use if missing; rebuild it after changing Rust sources. `STYLO_MCP_BIN` selects an alternative executable and `STYLO_MCP_TIMEOUT` sets the tool-request timeout in seconds (default 3600).
 
 The apply wrapper uses the Rust `apply` tool and writes Markdown and a JSON deviations report. It supports the reference CLI's file arguments, narrative voice, fiction mode, perplexity, seeds, roster, prompt budget and retry count. The wrapper also accepts custom tunables, separate LLM and deterministic spelling overrides, guideline toggles and custom retry thresholds. Guideline LLM parsing and rewriting use MCP; deterministic guideline filtering, regex parsing and optional metrics use the reference Python helpers. `--debug` displays provider rewrite responses and the MCP result. Optional humanization metrics use the existing Python metric functions. Exact rewrite parity is not guaranteed.
 
