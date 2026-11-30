@@ -135,9 +135,11 @@ class MCPClient:
         if name not in self.tools:
             raise RuntimeError(f'MCP tool unavailable: {name}')
         status(f'Calling {name}...')
+        started = time.monotonic()
         result = self.request('tools/call', {'name': name, 'arguments': arguments})
         if result.get('isError'):
             raise RuntimeError(result.get('content', [{}])[0].get('text', 'MCP tool failed'))
+        status(f'{name} completed in {time.monotonic() - started:.2f}s')
         if 'structuredContent' in result:
             return result['structuredContent']
         return json.loads(result['content'][0]['text'])
@@ -214,6 +216,7 @@ def run_apply(argv):
         return reference.print_license_and_exit()
     parser = apply_parser()
     args = parser.parse_args(argv)
+    status("Loading configuration and tunables...")
     tunables = reference.load_tunables(args.tunables)
     tunables, level, _ = reference.apply_perplexity_profile(tunables, args.perplexity)
     mandatory = tunables.setdefault("humanizer_mandatory", {})
@@ -235,9 +238,11 @@ def run_apply(argv):
     if not fp_path.exists() and (ROOT / fp_path.name).exists():
         fp_path = ROOT / fp_path.name
     fingerprint = read_json(fp_path)
+    status(f"Loaded fingerprint: {fp_path.name}")
     if not isinstance(fingerprint, dict):
         raise ValueError('Fingerprint must be a JSON object')
     markdown = args.inp.read_text(encoding='utf-8')
+    status(f"Loaded input: {len(markdown.split())} words, {len(markdown.encode('utf-8'))} bytes")
     config_path = args.config or resolve_config('config.llm.json')
     config = read_json(config_path)
     roster_seed = None
@@ -327,6 +332,7 @@ def run_show(argv):
     parser.add_argument('--open', action='store_true')
     args = parser.parse_args(argv)
     fingerprint = read_json(args.fingerprint)
+    status(f"Loaded fingerprint: {args.fingerprint.name}")
     if not isinstance(fingerprint, dict):
         raise ValueError('Fingerprint must be a JSON object')
     # The server exposes fingerprint retrieval, but no HTML renderer. Stage the
@@ -337,16 +343,20 @@ def run_show(argv):
         (store / 'dashboard.fingerprint.json').write_text(json.dumps(fingerprint, ensure_ascii=False), encoding='utf-8')
         config = store / 'config.llm.json'
         config.write_text('{}', encoding='utf-8')
+        status("Prepared temporary fingerprint store")
         with MCPClient(config, store=store) as client:
             retrieved = client.call('get_fingerprint', {'guid': 'dashboard'})
             fingerprint = restore_key_order(retrieved, fingerprint)
+            status("Fingerprint retrieved; original key ordering restored")
     status('Rendering MCP-retrieved fingerprint with the reference HTML renderer...')
     out = args.out or Path.cwd() / f'{fingerprint.get("profile_id", "fingerprint")}_dashboard.html'
     if out.resolve() == args.fingerprint.resolve():
         raise ValueError('Dashboard output must not overwrite the fingerprint')
     out.write_text(viewer.render_dashboard(fingerprint, args.fingerprint, viewer.load_tunables()), encoding='utf-8')
     print(f'Wrote dashboard to: {out}')
+    status(f"Dashboard written: {out.stat().st_size} bytes")
     if args.open:
+        status("Opening dashboard in browser...")
         webbrowser.open(out.resolve().as_uri())
     return 0
 

@@ -297,6 +297,7 @@ pub fn build_fingerprint(
 
 /// Partition excerpts by estimated full prompt size, then merge partial profiles.
 /// Never silently drop excerpts when the configured budget is insufficient.
+#[cfg(test)]
 pub(crate) fn synthesize_batches(
     options: &FingerprintOptions,
     documents: &[Document],

@@ -34,25 +34,23 @@ Hermes' standard installation includes MCP support. See the official Hermes docu
 
 ### Recommended installation and health check
 
-Use the supplied [install-update.sh](install-update.sh) script to build the release executable and verify the server. The script requires Cargo, `curl`, `jq` and standard Linux shell utilities.
+Build or update the release executable without starting a server:
 
 ```bash
-cd /workspace/Projects/stylometric-transfer/MCP-Rust
+cd MCP-Rust
 ./install-update.sh
 ```
 
-The script rebuilds only when necessary, tries an offline Cargo build first, and starts a temporary local HTTP server on `127.0.0.1:8791`. It verifies MCP initialization, ping, tool discovery and an LLM-free rating call, then stops the server it started. An already-running compatible server is left untouched. The executable remains at `target/release/stylometric-mcp`.
+The installer rebuilds only when necessary, tries offline Cargo first, and verifies the executable version. It never starts or contacts an MCP server. The binary remains at `target/release/stylometric-mcp`.
 
-Useful options:
+To independently launch and health-check a local HTTP server (requires curl and jq):
 
 ```bash
-./install-update.sh --help
-./install-update.sh --offline
-./install-update.sh --force
-./install-update.sh --port 8792
+./run-server.sh
+./run-server.sh --port 8792 --keep-running
 ```
 
-Use `--config` with an absolute configuration path if needed. The `--keep-running` option is available for HTTP deployments, but is unnecessary for Hermes: Hermes launches its own stdio subprocess. The HTTP health check does not validate live LLM synthesis or rewriting.
+The first command performs initialization, ping, tool discovery and an LLM-free rating check, then stops the server it started. The second leaves it running. Existing compatible servers are left untouched. Pass `--config` to run-server.sh to select an absolute configuration path. Hermes and the MCP wrappers start their own stdio subprocesses and do not require this HTTP launcher.
 
 ### Manual build and regression tests
 
@@ -73,7 +71,7 @@ Inspect the executable and its tools:
 /workspace/Projects/stylometric-transfer/MCP-Rust/target/release/stylometric-mcp tools
 ```
 
-You should find five tools: `fingerprint`, `apply`, `rate`, `similarity`, and `get_fingerprint`.
+You should find six tools: `fingerprint`, `apply`, `rate`, `similarity`, `get_fingerprint`, and `parse_humanizer_guidelines`.
 
 The release executable includes its prompts, tunables, spelling rules, and word lists. It does not require the parent Python application at runtime.
 
@@ -137,7 +135,7 @@ printf '%s\n' \
  | /workspace/Projects/stylometric-transfer/MCP-Rust/target/release/stylometric-mcp serve --config "$HOME/.config/stylometric-mcp/config.llm.json"
 ```
 
-Expect three JSON response lines, with IDs 1, 2 and 3. Initialization should report `stylometric-mcp`, and `tools/list` should return the five tools. The initialized notification intentionally produces no response. No model invocation is needed.
+Expect three JSON response lines, with IDs 1, 2 and 3. Initialization should report `stylometric-mcp`, and `tools/list` should return the six tools. The initialized notification intentionally produces no response. No model invocation is needed.
 
 If you run the `serve` command interactively without piping input, the process waits for JSON-RPC messages. That is normal; press Ctrl+C to exit. Do not run it permanently in another terminal for Hermes stdio integration: Hermes will launch its own subprocess.
 
@@ -154,7 +152,7 @@ hermes mcp add stylometric \
  --args serve --config "$HOME/.config/stylometric-mcp/config.llm.json"
 ```
 
-Keep `--args` last, because Hermes passes the remaining arguments to the subprocess. Complete any tool discovery and selection prompts displayed by Hermes. Allow the five tools if you intend to use the full workflow.
+Keep `--args` last, because Hermes passes the remaining arguments to the subprocess. Complete any tool discovery and selection prompts displayed by Hermes. Allow the six tools if you intend to use the full workflow.
 
 If `stylometric` is already registered, inspect the existing entry instead of blindly replacing it. Use the manual configuration method below to adjust it as needed.
 
@@ -210,7 +208,7 @@ hermes mcp list
 hermes mcp test stylometric
 ```
 
-The test should connect and discover all five tools. A successful discovery does not by itself prove that the LLM endpoint works or that rewriting is accurate.
+The test should connect and discover all six tools. A successful discovery does not by itself prove that the LLM endpoint works or that rewriting is accurate.
 
 Start a new Hermes session:
 
@@ -482,12 +480,13 @@ Check Hermes' logs for subprocess stderr and MCP exceptions. Redact credentials,
 
 To temporarily disable the connection, add `enabled: false` inside the `stylometric` entry in Hermes' configuration, then reload MCP.
 
-After updating the checkout, run the regression tests and use [install-update.sh](install-update.sh) to rebuild and health-check the server:
+After updating the checkout, run the regression tests and use [install-update.sh](install-update.sh) to rebuild the executable, then separately health-check the server:
 
 ```bash
 cd /workspace/Projects/stylometric-transfer/MCP-Rust
 cargo test --offline --locked
-./install-update.sh --config "$HOME/.config/stylometric-mcp/config.llm.json"
+./install-update.sh
+./run-server.sh --config "$HOME/.config/stylometric-mcp/config.llm.json"
 ```
 
 Use `--force` if you need to rebuild regardless of source changes. The script does not restart existing Hermes subprocesses or replace a running HTTP process. Use `/reload-mcp` or restart Hermes so it launches the updated executable, then verify the connection:

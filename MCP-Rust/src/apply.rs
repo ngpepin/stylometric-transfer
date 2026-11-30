@@ -262,6 +262,7 @@ pub fn apply_fingerprint(
         )
     });
     let (masked, masks) = mask_all(markdown, preserve_quotes);
+    eprintln!("[MCP apply] Protected {} regions; quotation preservation: {}", masks.len(), preserve_quotes);
        let level = options
         .perplexity
         .as_deref()
@@ -299,6 +300,7 @@ pub fn apply_fingerprint(
         budget
     };
     let chunks = chunk_text(&masked, budget);
+    eprintln!("[MCP apply] Prepared {} chunks; input estimate: {} tokens; chunk budget: {}; perplexity: {}", chunks.len(), estimate, budget, level);
     let indices = roster_indices(roster.len(), chunks.len(), options.roster_seed);
     let summary_enabled = tunable(&["chunking", "chunk_summary", "enabled"])
         .and_then(Value::as_bool)
@@ -323,6 +325,7 @@ pub fn apply_fingerprint(
     for (index, chunk) in chunks.iter().enumerate() {
         let config = &roster[indices[index]];
         model_trace.push(config.model.clone());
+        eprintln!("[MCP apply] Chunk {}/{}: measuring {} words; model {}", index + 1, chunks.len(), text::word_count(chunk), config.model);
         let measurements = compute_measurements(chunk);
         let (chunk_fp, overlay) = crate::variance::overlay(
             fingerprint,
@@ -343,6 +346,7 @@ pub fn apply_fingerprint(
         loop {
             if attempt > 0 && !retry_budget.take() { break; }
             let mut messages = base_messages.clone();
+            eprintln!("[MCP apply] Chunk {}/{}: rewrite attempt {}/{}", index + 1, chunks.len(), attempt + 1, retries.saturating_add(1));
             if !overlay.is_null() {
                 messages[1]
                     .content
@@ -372,6 +376,7 @@ pub fn apply_fingerprint(
                 ) {
                     Ok(completion) => {
                         if options.debug { eprintln!("[MCP LLM] {}", completion.content); }
+                        eprintln!("[MCP apply] Provider response received; validating rewrite and protected content");
                         if let Some(usage) = completion.usage {
                             usage_trace.push(usage);
                         }
@@ -398,6 +403,7 @@ pub fn apply_fingerprint(
                     let permanent = error.starts_with("LLM prompt exceeds max_prompt_tokens")
                         || (400..500).filter(|status| *status != 429).any(|status| error.starts_with(&format!("LLM call failed ({status}):")));
                     chunk_error = Some(error);
+                    eprintln!("[MCP apply] Chunk {}/{}: attempt failed; {}", index + 1, chunks.len(), if permanent { "permanent error" } else { "retryable error" });
                     if permanent { break; }
                     attempt += 1;
                     if attempt > retries {
@@ -432,6 +438,7 @@ pub fn apply_fingerprint(
             };
             let score = match previous_score.as_ref() { Some((previous, score)) if previous == &candidate => *score, _ => { let score = compute_style_compliance(&chunk_fp, &candidate).get("score").and_then(Value::as_f64).unwrap_or(0.0); previous_score = Some((candidate.clone(), score)); score } };
             // Retain only the highest-scoring candidate and its associated deviations.
+            eprintln!("[MCP apply] Chunk {}/{}: compliance {:.3}; target {:.3}; variance edits {}", index + 1, chunks.len(), score, tunable_f64(&["style_retry", "threshold"], 0.59), variance_ops.len());
             if score > best_score {
                 best_score = score;
                 best_text = candidate;
@@ -479,11 +486,13 @@ pub fn apply_fingerprint(
                 .join(" ");
         }
         deviations.extend(best_deviations);
+        eprintln!("[MCP apply] Chunk {}/{} complete: {}", index + 1, chunks.len(), if best_score < 0.0 { "original preserved after failure".to_string() } else { format!("best compliance {:.3}", best_score) });
         rewritten.push_str(&best_text);
         rewritten.push_str("\n\n");
     }
 
     // Apply deterministic rules while protected regions are still masked.
+    eprintln!("[MCP apply] Applying mandatory post-processing rules");
     let mandatory = load_mandatory(tunables);
     let spelling_rules = SpellingRules::from_json(&resources::SPELLING_RULES);
     let processed = apply_mandatory_humanizer(
@@ -495,8 +504,10 @@ pub fn apply_fingerprint(
     );
 
     validate_placeholders(&masked, &processed.text, &masks)?;
+    eprintln!("[MCP apply] Restoring {} protected regions; {} post-processing changes", masks.len(), processed.changes.len());
     // Restore protected content before computing the final document-level metrics.
     let final_markdown = filters::restore_placeholders(&processed.text, &masks);
+    eprintln!("[MCP apply] Computing final document compliance and probability");
     let compliance = compute_style_compliance(fingerprint, &final_markdown);
     let probability = calibrated_style_match_probability(
         compliance

@@ -171,10 +171,10 @@ pub fn estimate_tokens(text: &str) -> usize {
 }
 
 /// Token estimate for a chat message list (per-message overhead included).
-pub fn estimate_tokens_for_messages(messages: &[(String, String)]) -> usize {
+pub fn estimate_tokens_for_messages(messages: impl IntoIterator<Item = impl AsRef<str>>) -> usize {
     let mut total = 2usize;
-    for (_, content) in messages {
-        total += estimate_tokens(content) + 4;
+    for content in messages {
+        total = total.saturating_add(estimate_tokens(content.as_ref())).saturating_add(4);
     }
     total
 }
