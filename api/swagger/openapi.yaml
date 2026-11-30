@@ -253,6 +253,7 @@ components:
         final_markdown:
           type: string
         deviations:
+          description: Includes an llm_provenance record with per-call model and effective rewrite parameters; credentials and endpoint URLs are excluded. See deviations.schema.json for the detailed report schema.
           type: array
           items:
             type: object

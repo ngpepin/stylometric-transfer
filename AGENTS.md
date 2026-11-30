@@ -69,6 +69,7 @@ Avoid ambiguous terms like “clone” in public documentation.
 - `apply_fingerprint.py`
   - Input: fingerprint JSON + Markdown file
   - Output: rewritten Markdown + deviations report
+  - Preserve the deviations array and its `llm_provenance` metadata (see `deviations.schema.json`); never serialize credentials or endpoint URLs into provenance.
   - Responsibilities:
     - Measure input text
     - Detect fiction vs non-fiction; in non-fiction, multi-word quotations are preserved verbatim (override with `--fiction` / `--non-fiction`)
@@ -475,6 +476,8 @@ Regression suite:
 - `tests/test_v1_5_X_regression.py` (run via `./tests/run_v1_5_X_regression.sh`; executed automatically by `run_smoke.sh`)
 - `tests/test_v1_7_X_regression.py` (run via `./tests/run_v1_7_X_regression.sh`; executed automatically by `run_smoke.sh`)
 - `tests/test_v1_8_X_regression.py` (run via `./tests/run_v1_8_X_regression.sh`; executed automatically by `run_smoke.sh`)
+- `tests/run_v2_0_X_regression.sh` (original v2.0 aggregate Python and Rust regression runner).
+- `tests/test_v2_1_X_regression.py` (offline MCP adapter regressions; executed by `run_smoke.sh` and discovered by `run_v2_1_X_regression.sh`)
 
 ---
 
