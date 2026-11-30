@@ -235,6 +235,7 @@ fn run_apply(args: &[String], config: &llm::LlmConfig) -> Result<(), String> {
         roster,
         roster_seed,
         variance_seed,
+    ..Default::default()
     };
     let result = apply::apply_fingerprint(&fingerprint, &markdown, config, &options)?;
     let rendered = result

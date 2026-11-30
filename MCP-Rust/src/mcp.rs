@@ -140,10 +140,18 @@ pub fn tool_definitions() -> Value {
        ,"perplexity": {"type": "string", "enum": ["default", "low", "medium", "high", "extreme"]},
        "roster": {"type": "array", "items": {"type": "string"}},
     "roster_seed": {"type": "integer", "minimum": 0},
-    "variance_seed": {"type": "integer", "minimum": 0}
+    "variance_seed": {"type": "integer", "minimum": 0},
+                        "tunables": {"type": "object"},
+                        "humanizer_rules": {"type": "array", "items": {"type": "object"}},
+                        "debug": {"type": "boolean"}
                       },
                       "required": ["markdown"]
                   }
+              },
+              {
+                  "name": "parse_humanizer_guidelines",
+                  "description": "Parse supplied humanizer guidelines into structured rules.",
+                  "inputSchema": {"type": "object", "properties": {"raw_guidelines": {"type": "string"}, "debug": {"type": "boolean"}}, "required": ["raw_guidelines"]}
               },
               {
                   "name": "rate",
@@ -244,8 +252,23 @@ pub fn call_tool(name: &str, args: &Value, config: &LlmConfig) -> Result<Value, 
                 },
                 roster_seed: args.get("roster_seed").and_then(Value::as_u64),
                 variance_seed: args.get("variance_seed").and_then(Value::as_u64),
+                tunables: args.get("tunables").cloned(),
+                humanizer_rules: match args.get("humanizer_rules") { None => Vec::new(), Some(value) => value.as_array().filter(|items| items.iter().all(Value::is_object)).ok_or("humanizer_rules must be an array of objects")?.clone() },
+                debug: arg_bool(args, "debug").unwrap_or(false),
             };
             apply_fingerprint(&fingerprint, &markdown, config, &options)
+        }
+        "parse_humanizer_guidelines" => {
+            let raw = arg_str(args, "raw_guidelines").ok_or("raw_guidelines is required")?;
+            let system = crate::resources::prompt("humanizer_parse", "system").ok_or("missing guideline system prompt")?;
+            let mut user = crate::resources::prompt_group("humanizer_parse").and_then(|g| g.get("user")).cloned().ok_or("missing guideline user prompt")?;
+            user["raw_guidelines"] = json!(raw);
+            let messages = [crate::llm::Message::system(system), crate::llm::Message::user(user.to_string())];
+            let completion = crate::llm::chat_completions(config, &messages, None)?;
+            if arg_bool(args, "debug") == Some(true) { eprintln!("[MCP LLM] {}", completion.content); }
+            let parsed = crate::llm::parse_json_lenient(&completion.content).ok_or("invalid guideline JSON")?;
+            let rules = parsed.as_array().or_else(|| parsed.get("rules").and_then(Value::as_array)).ok_or("missing guideline rules array")?;
+            Ok(json!({"rules": rules}))
         }
         "rate" => {
             let input = arg_str(args, "text").ok_or("`text` is required")?;

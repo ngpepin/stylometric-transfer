@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+# Licensed under the PolyForm Noncommercial License 1.0.0.
+# Copyright (c) 2026 Nicolas Pepin (npepin@umiquity.com).
+# See LICENSE.md for full license text and terms.
+"""Local CLI adapter for the Rust MCP server's newline-delimited stdio transport."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import queue
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import webbrowser
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+LEVELS = ('default', 'low', 'medium', 'high', 'extreme')
+LOCALES = ('none', 'canadian', 'australian', 'british', 'us')
+
+
+def status(message):
+    print(f'[MCP] {message}', file=sys.stderr, flush=True)
+
+
+def resolve_config(name):
+    local = Path.cwd() / name
+    return local if local.exists() else ROOT / name
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def restore_key_order(value, original):
+    """Preserve presentation order lost during Rust JSON object serialization."""
+    if isinstance(value, dict) and isinstance(original, dict):
+        keys = [key for key in original if key in value]
+        keys.extend(key for key in value if key not in original)
+        return {key: restore_key_order(value[key], original.get(key)) for key in keys}
+    if isinstance(value, list) and isinstance(original, list):
+        return [restore_key_order(item, original[index] if index < len(original) else None) for index, item in enumerate(value)]
+    return value
+
+
+def server_binary():
+    override = os.environ.get('STYLO_MCP_BIN')
+    binary = Path(override).expanduser().resolve() if override else ROOT / 'MCP-Rust/target/release/stylometric-mcp'
+    if not binary.is_file() and not override:
+        status('Building Rust MCP server (first run)...')
+        subprocess.run(['cargo', 'build', '--release', '--locked', '--offline', '--manifest-path', str(ROOT / 'MCP-Rust/Cargo.toml')], check=True)
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise RuntimeError(f'MCP executable not found or not executable: {binary}')
+    return binary
+
+
+class MCPClient:
+    """Own exactly one private server process and close it on every exit path."""
+
+    def __init__(self, config, store=None):
+        self.config = config
+        self.store = store
+        self.process = None
+        self.responses = queue.Queue()
+        self.request_id = 0
+        self.timeout = float(os.environ.get('STYLO_MCP_TIMEOUT', '3600'))
+        if not 0 < self.timeout < float('inf'):
+            raise ValueError('STYLO_MCP_TIMEOUT must be a positive number of seconds')
+
+    def __enter__(self):
+        binary = server_binary()
+        env = os.environ.copy()
+        if self.store is not None:
+            env['STYLOMETRIC_MCP_STORE_DIR'] = str(self.store)
+        status('Starting private MCP server over stdio...')
+        self.process = subprocess.Popen([str(binary), 'serve', '--config', str(self.config)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf-8', bufsize=1, env=env, start_new_session=True)
+        try:
+            threading.Thread(target=self.read_responses, daemon=True).start()
+            info = self.request('initialize', {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'stylometric-cli', 'version': '1'}}, timeout=30)
+            if info.get('serverInfo', {}).get('name') != 'stylometric-mcp':
+                raise RuntimeError('Unexpected MCP server identity')
+            self.send({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
+            catalogue = self.request('tools/list', {}, timeout=30)
+            self.tools = {tool['name']: tool for tool in catalogue['tools']}
+            status('MCP server ready; tools discovered.')
+            return self
+        except BaseException:
+            self.close()
+            raise
+
+    def read_responses(self):
+        try:
+            for line in self.process.stdout:
+                self.responses.put(json.loads(line))
+        except Exception as exc:
+            self.responses.put(exc)
+        finally:
+            self.responses.put(EOFError('MCP server closed its output'))
+
+    def send(self, message):
+        self.process.stdin.write(json.dumps(message, ensure_ascii=False) + '\n')
+        self.process.stdin.flush()
+
+    def request(self, method, params, timeout=None):
+        self.request_id += 1
+        request_id = self.request_id
+        self.send({'jsonrpc': '2.0', 'id': request_id, 'method': method, 'params': params})
+        start = time.monotonic()
+        deadline = start + (self.timeout if timeout is None else timeout)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f'MCP request timed out: {method}')
+            try:
+                response = self.responses.get(timeout=min(10, remaining))
+            except queue.Empty:
+                status(f'{method} still running ({int(time.monotonic() - start)}s elapsed)...')
+                continue
+            if isinstance(response, Exception):
+                raise RuntimeError(str(response))
+            if response.get('id') != request_id:
+                if 'id' not in response and 'method' in response:
+                    continue
+                raise RuntimeError('Unexpected MCP response ID')
+            if 'error' in response:
+                raise RuntimeError(response['error'].get('message', 'JSON-RPC error'))
+            return response['result']
+
+    def call(self, name, arguments):
+        if name not in self.tools:
+            raise RuntimeError(f'MCP tool unavailable: {name}')
+        status(f'Calling {name}...')
+        result = self.request('tools/call', {'name': name, 'arguments': arguments})
+        if result.get('isError'):
+            raise RuntimeError(result.get('content', [{}])[0].get('text', 'MCP tool failed'))
+        if 'structuredContent' in result:
+            return result['structuredContent']
+        return json.loads(result['content'][0]['text'])
+
+    def close(self):
+        if self.process is None:
+            return
+        status('Stopping MCP server...')
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        self.process.stdout.close()
+        status('MCP server stopped.')
+        self.process = None
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def apply_parser():
+    parser = argparse.ArgumentParser(prog='apply_fingerprint_MCP.sh', description='Rewrite Markdown using the Rust MCP server.')
+    parser.add_argument('--query')
+    parser.add_argument('-c', '--config', type=Path)
+    parser.add_argument('-f', '--fingerprint', type=Path, required=True)
+    parser.add_argument('-i', '--in', dest='inp', type=Path, required=True)
+    parser.add_argument('-o', '--out', type=Path)
+    parser.add_argument('-v', '--verbose', action='store_true')
+    parser.add_argument('--debug', action='store_true')
+    parser.add_argument('--max-prompt-tokens', type=int)
+    parser.add_argument('--no-humanizer-guidelines', action='store_true')
+    parser.add_argument('--no-humanizer-llm-parse', action='store_true')
+    parser.add_argument('--tunables', type=Path)
+    for flag in ('local-spelling', 'local-spelling-llm', 'local-spelling-rules'):
+        parser.add_argument('--' + flag, choices=LOCALES)
+    parser.add_argument('--perplexity', choices=LEVELS)
+    parser.add_argument('--seed', nargs='?', const=0, type=int)
+    parser.add_argument('--roster', nargs='?', const='', default=None)
+    parser.add_argument('--no-style-retry', action='store_true')
+    parser.add_argument('--style-retry-threshold', type=float)
+    parser.add_argument('--max-style-retries', type=int)
+    parser.add_argument('--author-name')
+    person = parser.add_mutually_exclusive_group()
+    for flag, value in (('1st', 'first'), ('2nd', 'second'), ('3rd', 'third')):
+        person.add_argument('--' + flag + '-person', dest='person', action='store_const', const=value)
+    fiction = parser.add_mutually_exclusive_group()
+    fiction.add_argument('--fiction', dest='fiction', action='store_const', const=True)
+    fiction.add_argument('--non-fiction', dest='fiction', action='store_const', const=False)
+    parser.add_argument('--metrics', action='store_true')
+    parser.add_argument('--license', action='store_true')
+    return parser
+
+
+def run_apply(argv):
+    import apply_fingerprint as reference
+
+    query = reference.extract_query_arg(argv)
+    if query is not None:
+        if query.strip().lower() != 'perplexity':
+            raise ValueError('Unsupported --query value: ' + query)
+        tunables = reference.load_tunables(None)
+        print(tunables.get('perplexity_level', 'default'))
+        return 0
+    if '--license' in argv:
+        return reference.print_license_and_exit()
+    parser = apply_parser()
+    args = parser.parse_args(argv)
+    tunables = reference.load_tunables(args.tunables)
+    tunables, level, _ = reference.apply_perplexity_profile(tunables, args.perplexity)
+    mandatory = tunables.setdefault("humanizer_mandatory", {})
+    for key, value in (("force_local_spelling_LLM", args.local_spelling_llm or args.local_spelling), ("force_local_spelling_rules", args.local_spelling_rules or args.local_spelling)):
+        if value is not None:
+            mandatory[key] = value
+    retry = tunables.setdefault("style_retry", {})
+    if args.style_retry_threshold is not None:
+        if not 0 <= args.style_retry_threshold <= 1:
+            parser.error("--style-retry-threshold must be between 0 and 1")
+        retry["threshold"] = args.style_retry_threshold
+    if args.no_style_retry:
+        retry["enabled"] = False
+    if args.max_prompt_tokens is not None and args.max_prompt_tokens <= 0:
+        parser.error('--max-prompt-tokens must be positive')
+    if args.max_style_retries is not None and not 0 <= args.max_style_retries <= 2**32 - 1:
+        parser.error('--max-style-retries must be an unsigned 32-bit integer')
+    fp_path = args.fingerprint if args.fingerprint.suffix else args.fingerprint.with_suffix('.json')
+    if not fp_path.exists() and (ROOT / fp_path.name).exists():
+        fp_path = ROOT / fp_path.name
+    fingerprint = read_json(fp_path)
+    if not isinstance(fingerprint, dict):
+        raise ValueError('Fingerprint must be a JSON object')
+    markdown = args.inp.read_text(encoding='utf-8')
+    config_path = args.config or resolve_config('config.llm.json')
+    config = read_json(config_path)
+    roster_seed = None
+    roster_suffix = ''
+    if args.roster is not None:
+        roster_seed = reference.parse_roster_seed(args.roster)
+        roster_suffix = '_roster' + (str(roster_seed) if roster_seed is not None else '')
+        config['roster_file'] = str(resolve_config('config.llm.roster.json').resolve())
+    else:
+        config.pop('roster_file', None)
+    if args.max_prompt_tokens is not None:
+        config['max_prompt_tokens'] = args.max_prompt_tokens
+    out = args.out or args.inp.with_suffix(args.inp.suffix + f'.styled{roster_suffix}.md')
+    report = out.with_suffix(out.suffix + '.deviations.json')
+    if out.resolve() in (args.inp.resolve(), fp_path.resolve(), config_path.resolve()) or report.resolve() in (args.inp.resolve(), fp_path.resolve(), config_path.resolve()):
+        raise ValueError('Output artifacts must not overwrite input files or configuration')
+    payload = {'fingerprint': fingerprint, 'markdown': markdown}
+    for key, value in (('person', args.person), ('fiction', args.fiction), ('author_name', args.author_name), ('perplexity', args.perplexity), ('variance_seed', abs(args.seed) if args.seed is not None else None), ('roster_seed', abs(roster_seed) if roster_seed is not None else None), ('max_retries', 0 if args.no_style_retry else args.max_style_retries)):
+        if value is not None:
+            payload[key] = value
+    payload.update(tunables=tunables, debug=args.debug, perplexity=level)
+    status(f'Applying {fp_path.name} to {args.inp.name}')
+    with tempfile.TemporaryDirectory(prefix='stylometric-mcp-') as directory:
+        runtime_config = Path(directory) / 'config.llm.json'
+        if args.roster is not None and args.max_prompt_tokens is not None:
+            roster = read_json(Path(config['roster_file']))
+            entries = roster.get('roster') if isinstance(roster, dict) else roster
+            entries = [dict(entry, max_prompt_tokens=args.max_prompt_tokens) if isinstance(entry, dict) else {'model': entry, 'max_prompt_tokens': args.max_prompt_tokens} if isinstance(entry, str) else entry for entry in entries]
+            roster_path = Path(directory) / 'roster.json'
+            roster_path.write_text(json.dumps(entries), encoding='utf-8')
+            config['roster_file'] = str(roster_path)
+        runtime_config.write_text(json.dumps(config), encoding='utf-8')
+        with MCPClient(runtime_config) as client:
+            if not args.no_humanizer_guidelines:
+                raw, _ = reference.load_general_guidelines()
+                if raw:
+                    rules = []
+                    if not args.no_humanizer_llm_parse:
+                        status("Parsing humanizer guidelines via configured LLM...")
+                        try:
+                            rules = reference.normalize_humanizer_rules(client.call("parse_humanizer_guidelines", {"raw_guidelines": raw, "debug": args.debug})["rules"], "llm")
+                        except Exception as exc:
+                            status(f"Guideline parsing failed; using regex parser: {exc}")
+                    if not rules:
+                        rules = reference.normalize_humanizer_rules(reference.parse_humanizer_guidelines(raw), "regex")
+                    rules, dropped = reference.filter_humanizer_rules(rules, fingerprint, reference.analyze_markdown_style(markdown), tunables, reference.load_local_spelling_rules(), reference.load_avoid_list())
+                    payload["humanizer_rules"] = rules
+                    status(f"Humanizer guidelines: {len(rules)} kept, {len(dropped)} dropped")
+            result = client.call('apply', payload)
+    if args.debug:
+        print(json.dumps(result, ensure_ascii=False, indent=2), file=sys.stderr)
+    final = result.get('final_markdown')
+    if not isinstance(final, str) or not isinstance(result.get('deviations'), list):
+        raise RuntimeError('Malformed apply result: missing Markdown or deviations')
+    deviations = list(result['deviations'])
+    deviations.extend(result.get('postprocess_changes', []))
+    deviations.append({'rule_or_field': 'mcp_compliance', 'compliance': result.get('compliance'), 'style_match_probability': result.get('style_match_probability'), 'chunks': result.get('chunks'), 'chunk_models': result.get('chunk_models'), 'llm_usage': result.get('llm_usage')})
+    if args.metrics:
+        status('Computing input/output metrics using the reference metric functions...')
+        weights = tunables.get('humanization_metrics', {}).get('weights', {})
+        metrics = {}
+        for label, value in (('input', markdown), ('output', final)):
+            measured = reference.compute_humanization_metrics(value, fingerprint)
+            measured.update(reference.compute_humanization_aggregate(measured.get('scores', {}), weights))
+            metrics[label] = measured
+            status(f'{label} humanization score: {measured.get("aggregate_score_100", "n/a")}')
+        deviations.append({'rule_or_field': 'humanization_metrics', 'metrics': metrics})
+    out.write_text(final, encoding='utf-8')
+    report.write_text(json.dumps(deviations, ensure_ascii=False, indent=2), encoding='utf-8')
+    status(f'Wrote Markdown: {out}')
+    status(f'Wrote deviations: {report}')
+    status(f'Style compliance: {result.get("compliance", {}).get("score", "n/a")}')
+    if args.verbose:
+        status(f'Chunks: {result.get("chunks", "n/a")}; input/output words: {len(markdown.split())}/{len(final.split())}')
+    if any(item.get('rule_or_field') == 'apply.chunk' for item in result['deviations'] if isinstance(item, dict)):
+        status('Warning: one or more chunks could not be rewritten; inspect the deviations report.')
+        return 1
+    return 0
+
+
+def run_show(argv):
+    import show_fingerprint as viewer
+
+    parser = argparse.ArgumentParser(prog='show_fingerprint_MCP.sh')
+    parser.add_argument('fingerprint', type=Path)
+    parser.add_argument('-o', '--out', type=Path)
+    parser.add_argument('--open', action='store_true')
+    args = parser.parse_args(argv)
+    fingerprint = read_json(args.fingerprint)
+    if not isinstance(fingerprint, dict):
+        raise ValueError('Fingerprint must be a JSON object')
+    # The server exposes fingerprint retrieval, but no HTML renderer. Stage the
+    # input in a private, ephemeral store and retrieve it through the real MCP tool.
+    # Render the returned object with the reference viewer for identical HTML.
+    with tempfile.TemporaryDirectory(prefix='stylometric-mcp-show-') as directory:
+        store = Path(directory)
+        (store / 'dashboard.fingerprint.json').write_text(json.dumps(fingerprint, ensure_ascii=False), encoding='utf-8')
+        config = store / 'config.llm.json'
+        config.write_text('{}', encoding='utf-8')
+        with MCPClient(config, store=store) as client:
+            retrieved = client.call('get_fingerprint', {'guid': 'dashboard'})
+            fingerprint = restore_key_order(retrieved, fingerprint)
+    status('Rendering MCP-retrieved fingerprint with the reference HTML renderer...')
+    out = args.out or Path.cwd() / f'{fingerprint.get("profile_id", "fingerprint")}_dashboard.html'
+    if out.resolve() == args.fingerprint.resolve():
+        raise ValueError('Dashboard output must not overwrite the fingerprint')
+    out.write_text(viewer.render_dashboard(fingerprint, args.fingerprint, viewer.load_tunables()), encoding='utf-8')
+    print(f'Wrote dashboard to: {out}')
+    if args.open:
+        webbrowser.open(out.resolve().as_uri())
+    return 0
+
+
+def interrupted(signum, frame):
+    raise KeyboardInterrupt
+
+
+if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        operation = sys.argv[1]
+        raise SystemExit((run_apply if operation == 'apply' else run_show)(sys.argv[2:]))
+    except KeyboardInterrupt:
+        status('Interrupted.')
+        raise SystemExit(130)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+        status(f'Error: {exc}')
+        raise SystemExit(1)

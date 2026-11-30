@@ -47,6 +47,19 @@ cargo build --manifest-path MCP-Rust/Cargo.toml --release
 
 An OpenAI-compatible LLM endpoint is required for normal fingerprint synthesis and rewriting; deterministic rating and similarity do not require inference. The Rust executable embeds prompts, tunables, spelling rules and lexical resources rather than depending on the Python source tree at runtime.
 
+#### MCP-backed shell wrappers
+
+```bash
+./scripts/apply_fingerprint_MCP.sh -f fingerprint.json -i draft.md -o styled.md -v --metrics
+./scripts/show_fingerprint_MCP.sh fingerprint.json -o dashboard.html
+```
+
+Both wrappers launch a private stdio MCP subprocess, initialize it, discover its tools, report progress on stderr, and shut it down when finished or interrupted. No listening port or agent registration is required. The release executable is built offline on first use if missing; rebuild it after changing Rust sources. `STYLO_MCP_BIN` selects an alternative executable and `STYLO_MCP_TIMEOUT` sets the tool-request timeout in seconds (default 3600).
+
+The apply wrapper uses the Rust `apply` tool and writes Markdown and a JSON deviations report. It supports the reference CLI's file arguments, narrative voice, fiction mode, perplexity, seeds, roster, prompt budget and retry count. The wrapper also accepts custom tunables, separate LLM and deterministic spelling overrides, guideline toggles and custom retry thresholds. Guideline LLM parsing and rewriting use MCP; deterministic guideline filtering, regex parsing and optional metrics use the reference Python helpers. `--debug` displays provider rewrite responses and the MCP result. Optional humanization metrics use the existing Python metric functions. Exact rewrite parity is not guaranteed.
+
+The show wrapper retrieves the fingerprint through `get_fingerprint` using a temporary private store, then uses the existing Python HTML renderer. It supports the original dashboard arguments, including `--open`, and requires no LLM calls. Neither wrapper modifies the original fingerprint.
+
 On the November 27, 2026 synthetic benchmark, the expanded Rust implementation achieved 3.17x faster cold CLI rating and 4.30x faster persistent MCP rating than Python compliance scoring, with identical scores on that fixture. These figures exclude LLM inference and do not establish universal performance or feature parity.
 
 ### Documentation map
