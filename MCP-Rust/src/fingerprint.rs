@@ -51,20 +51,39 @@ fn representative_excerpt(text: &str, max_words: usize) -> String {
     if sentences.is_empty() || max_words == 0 {
         return String::new();
     }
-    let stride = (sentences.len() / 24).max(1);
-    let mut out: Vec<String> = Vec::new();
+    let counts: Vec<usize> = sentences.iter().map(|s| text::word_count(s)).collect();
+    let total: usize = counts.iter().sum();
+    if total <= max_words {
+        return sentences.join(" ");
+    }
+    // Distribute the allowance across the document, including its final region.
+    // Keep whole sentences and permit at most one sentence of overshoot.
+    let mut selected = vec![false; sentences.len()];
     let mut used = 0usize;
-    let mut idx = 0usize;
-    while idx < sentences.len() && used < max_words {
-        let sentence = sentences[idx].trim();
-        let count = text::word_count(sentence);
-        if count > 0 {
-            out.push(sentence.to_string());
+    let mut cumulative = 0usize;
+    for (index, &count) in counts.iter().enumerate() {
+        cumulative += count;
+        let target = (cumulative as u128 * max_words as u128 / total as u128) as usize;
+        if count > 0 && used < target {
+            selected[index] = true;
             used += count;
         }
-        idx += stride;
     }
-    out.join(" ")
+    sentences.iter().zip(selected)
+        .filter_map(|(sentence, keep)| keep.then_some(sentence.as_str()))
+        .collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+#[test]
+fn representative_excerpt_covers_long_documents() {
+    let corpus = (0..1000).map(|i| format!("Sentence number {i} appears here.")).collect::<Vec<_>>().join(" ");
+    let excerpt = representative_excerpt(&corpus, 500);
+    assert!((500..505).contains(&text::word_count(&excerpt)));
+    assert!(excerpt.contains("Sentence number 991 "));
+    assert!(excerpt.contains("Sentence number 1 "));
+    assert_eq!(representative_excerpt("A short sentence.", 100), "A short sentence.");
+    assert!(representative_excerpt(&corpus, 0).is_empty());
 }
 
 /// Decide fiction vs non-fiction from tunables thresholds and the corpus.

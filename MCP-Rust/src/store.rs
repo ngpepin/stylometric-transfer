@@ -25,14 +25,21 @@ pub fn store_dir(base: Option<&Path>) -> PathBuf {
             } else {
                 let beside_exe = std::env::current_exe()
                     .ok()
-                    .and_then(|exe| exe.parent().map(|dir| dir.join(STORE_DIR)))
-                    .unwrap_or_else(|| std::env::temp_dir().join(STORE_DIR));
-                let _ = std::fs::create_dir_all(&beside_exe);
-                beside_exe
+                    .and_then(|exe| exe.parent().map(|dir| dir.join(STORE_DIR)));
+                match beside_exe {
+                    Some(path) if std::fs::create_dir_all(&path).is_ok() => path,
+                    _ => {
+                        let path = std::env::temp_dir().join(STORE_DIR);
+                        eprintln!("warning: using temporary fingerprint store {}; stored fingerprints may not survive a reboot", path.display());
+                        path
+                    }
+                }
             }
         }
     };
-    let _ = std::fs::create_dir_all(&dir);
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        eprintln!("warning: cannot create fingerprint store {}: {error}", dir.display());
+    }
     dir
 }
 

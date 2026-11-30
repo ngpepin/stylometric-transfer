@@ -236,6 +236,8 @@ fn provider_roster_inherits_and_overrides() {
         base.model_roster(&["model-b".into()]).unwrap()[0].base_url,
         "provider-b"
     );
+    assert!(base.model_roster(&["unconfigured-model".into()]).is_err());
+    assert!(base.model_roster(&[base.model.clone()]).is_ok());
 }
 
 #[test]

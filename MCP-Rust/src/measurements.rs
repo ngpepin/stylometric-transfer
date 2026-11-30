@@ -57,15 +57,15 @@ fn contains_entity(s: &str) -> bool {
 }
 
 /// Derive observed rare-word signals and a separate inventory of absent common words.
-fn lexical_signals(source: &str, tokens: &[String], stop: &BTreeSet<&str>) -> (Value, Value) {
+fn lexical_signals(original: &[&str], tokens: &[String], stop: &BTreeSet<&str>) -> (Value, Value) {
     let mut counts = HashMap::<&str, usize>::new();
     let mut caps = HashMap::<String, usize>::new();
     for t in tokens {
         *counts.entry(t).or_default() += 1;
     }
-    for t in text::words(source) {
+    for (t, normalized) in original.iter().zip(tokens) {
         if t.chars().next().is_some_and(char::is_uppercase) {
-            *caps.entry(t.to_lowercase()).or_default() += 1;
+            *caps.entry(normalized.clone()).or_default() += 1;
         }
     }
     // Adapt the rarity threshold to corpus size while keeping it tightly bounded.
@@ -547,7 +547,8 @@ fn punctuation_rates(counts: &[(&'static str, usize)], total_words: usize) -> Va
 /// `apply_fingerprint.py`): the shape is stable because the LLM prompt and the
 /// style-compliance scorer both consume it.
 pub fn compute_measurements(text: &str) -> Value {
-    let tokens_owned = text::lowered_words(text);
+    let original_tokens = text::words(text);
+    let tokens_owned: Vec<String> = original_tokens.iter().map(|word| word.to_ascii_lowercase()).collect();
     let total_words = tokens_owned.len();
     let sentences = text::split_sentences(text);
     let sent_lens: Vec<usize> = sentences.iter().map(|s| text::word_count(s)).collect();
@@ -621,7 +622,7 @@ pub fn compute_measurements(text: &str) -> Value {
     let third_hits = count_terms(&tokens_owned, THIRD_PERSON);
     // Sentence openers and discourse-marker positions.
     let stop = stop_words();
-    let (lexical, absent_words) = lexical_signals(text, &tokens_owned, &stop);
+    let (lexical, absent_words) = lexical_signals(&original_tokens, &tokens_owned, &stop);
     let mut sent_openers: HashMap<String, usize> = HashMap::new();
     let mut transition_hits: HashMap<String, usize> = HashMap::new();
     let mut transition_start_hits = 0usize;
