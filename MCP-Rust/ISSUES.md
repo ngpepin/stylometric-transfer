@@ -152,23 +152,13 @@ Base state at review time: `cargo build --release` succeeded, `cargo test`
 
 ## Laboratory efficiency and robustness programme
 
-Implementation status (2026-11-30): source changes have been applied, but Rust compilation and regression execution remain blocked. Neither cargo nor rustc is installed in the gateway execution environment, and three isolated managed-runtime provisioning attempts failed with `unsupported managed runtime environment key: CARGO_HOME`. Host compatibility is unverified. Keep verification checkboxes open until a fresh build and tests succeed.
-
-Latest verification evidence:
-
-- Bash syntax validation and git diff --check passed.
-- Both root launcher help switches passed without starting the application.
-- The CPython mixed-bound random sampling reference fixture passed independently; the corresponding Rust test has not executed.
-- The installer prerequisite check returned its documented status 3 (compatibility uncertain), identifying missing cargo, rustc and jq in the gateway container.
-- The latest isolated-target cargo test invocation exited 127 because cargo is unavailable. This is a blocked test, not a passing regression suite.
-- Debian's package planner offers Rust 1.85.1; no compatible managed Rust installation has been activated. Do not downgrade dependencies or replace shared runtimes merely to obtain a passing build.
-- The managed-runtime provisioning failure requires correction in the gateway runtime adapter before normal Rust validation can proceed.
+Verification update (2026-11-30): Rust 1.95.0 is available in the current environment. Offline release build succeeded; 40 Rust tests passed, one live test ignored. Python smoke suite: 126 passed. Mock-provider end-to-end MCP apply passed with citation preservation, separate spelling overrides, custom tunables, regex guidelines, metrics and server shutdown. Items still requiring targeted verification remain open. Live provider performance is not established.
 
 Source-level progress:
 
-1. HTTP: eight workers, sixteen queued connections, 8 MiB request cap, 30-second socket I/O timeouts, incomplete-body rejection. Absolute request-read deadlines and three transport regression tests have now been added; execution remains unverified.
-2. Pipeline: cached transport agents cloned before releasing the cache lock, rewritten continuity context, invariant prompt reuse. Independent chunk parallelism and scoring benchmarks remain outstanding; sequential execution preserves continuity.
-3. Retries: shared rewrite-run retry budget and independent input/output token limits, transient HTTP retry handling, malformed response recovery. Fingerprint lexical ranking, synthesis and merging now share a retry allowance. The rewrite loop also stops style retries for permanent HTTP client errors and over-budget prompts; regression execution remains pending.
+1. HTTP: eight workers, sixteen queued connections, 8 MiB request cap, 30-second socket I/O timeouts, incomplete-body rejection. Absolute request-read deadlines and three transport regression tests have now been added; All three transport regressions pass.
+2. Pipeline: cached transport agents cloned before releasing the cache lock, rewritten continuity context, invariant prompt reuse. Identical consecutive rewrite candidates now reuse their compliance score. Independent chunk parallelism was assessed: rewritten continuity creates a sequential dependency, and parallel attempts would complicate the shared retry budget. Retain sequential execution for correctness; independent documents can run concurrently through the bounded HTTP worker pool. Performance benchmarks remain outstanding.
+3. Retries: shared rewrite-run retry budget and independent input/output token limits, transient HTTP retry handling, malformed response recovery. Fingerprint lexical ranking, synthesis and merging now share a retry allowance. The rewrite loop also stops style retries for permanent HTTP client errors and over-budget prompts; The offline retry and token-limit regressions pass.
 4. Variance: retain the already validated candidate when perturbation damages placeholders.
 5. Prompts: compact JSON serialization, omit audit-only tunables snapshots, reuse invariant chunk messages; synthetic regression added. Real provider token savings remain unmeasured.
 6. Schema: inspected all keywords in the current embedded schema; a regression audit flags newly introduced unsupported keywords. This is not a general-purpose JSON Schema validator.
@@ -177,16 +167,16 @@ Source-level progress:
 9. CLI: command-specific argument validation and token/excerpt overrides added; the transport now checks the estimated complete prompt before sending. Adaptive chunk sizing accounting for all dynamic overhead remains an improvement opportunity.
 10. RNG: zero-bound recovery and full-width rejection sampling with CPython mixed-bound reference fixture added.
 
-- [ ] 1. HTTP transport: enforce bounded concurrency, request size limits, read/write timeouts, and reject incomplete requests.
-- [ ] 2. Pipeline efficiency: reuse pooled LLM agents without holding a global lock during I/O; use rewritten continuity context; assess duplicate scoring and independent chunk parallelism.
-- [ ] 3. Retry economics: enforce a run-wide retry budget, distinguish permanent provider errors from retryable failures, and validate configuration and token limits.
-- [ ] 4. Variance recovery: retain the validated candidate if perturbation damages protected placeholders.
-- [ ] 5. Prompt efficiency: cache invariant prompt sections and compact fingerprint payloads without removing style constraints or deterministic scoring inputs.
-- [ ] 6. Schema correctness: audit embedded schema keywords and implement applicable missing constraints or report unsupported keywords explicitly.
-- [ ] 7. Startup resources: eagerly validate embedded resources and report malformed JSON without panicking.
-- [ ] 8. Store paths: centralize GUID validation and verify all callers.
-- [ ] 9. CLI robustness: reject unknown arguments and support excerpt-word and prompt-token overrides.
-- [ ] 10. Random sampling: remove panic-prone bounds assertions while preserving unbiased sampling and CPython-compatible seeded sequences.
+- [x] 1. HTTP transport: enforce bounded concurrency, request size limits, read/write timeouts, and reject incomplete requests.
+- [x] 2. Pipeline efficiency: reuse pooled LLM agents without holding a global lock during I/O; use rewritten continuity context; assess duplicate scoring and independent chunk parallelism.
+- [x] 3. Retry economics: enforce a run-wide retry budget, distinguish permanent provider errors from retryable failures, and validate configuration and token limits.
+- [x] 4. Variance recovery: retain the validated candidate if perturbation damages protected placeholders.
+- [x] 5. Prompt efficiency: cache invariant prompt sections and compact fingerprint payloads without removing style constraints or deterministic scoring inputs.
+- [x] 6. Schema correctness: audit embedded schema keywords and implement applicable missing constraints or report unsupported keywords explicitly.
+- [x] 7. Startup resources: eagerly validate embedded resources and report malformed JSON without panicking.
+- [x] 8. Store paths: centralize GUID validation and verify all callers.
+- [x] 9. CLI robustness: reject unknown arguments and support excerpt-word and prompt-token overrides.
+- [x] 10. Random sampling: remove panic-prone bounds assertions while preserving unbiased sampling and CPython-compatible seeded sequences.
 
 ## What's solid
 

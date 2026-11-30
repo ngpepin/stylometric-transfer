@@ -53,6 +53,9 @@ pub struct ApplyOptions {
     pub roster_seed: Option<u64>,
     /// Override the controller and micro-variation seed; zero selects a fresh run seed.
     pub variance_seed: Option<u64>,
+    pub tunables: Option<Value>,
+    pub humanizer_rules: Vec<Value>,
+    pub debug: bool,
 }
 
 /// Allocate model indices in complete roster cycles, optionally shuffled with a reproducible seed.
@@ -138,7 +141,15 @@ fn build_apply_prompt(
         }
     }
 
-    // Assemble the JSON template and runtime inputs explicitly.
+       if !options.humanizer_rules.is_empty() {
+        voice.push_str(&format!("\nHUMANIZER_GUIDELINES (subordinate to meaning and fingerprint constraints): {}", json!(options.humanizer_rules)));
+    }
+    let mandatory = load_mandatory(options.tunables.as_ref().unwrap_or_else(|| resources::tunables()));
+    if mandatory.force_local_spelling_llm != "none" {
+        voice.push_str(&format!("\nSPELLING_LOCALE: {}. Apply this locale to mutable prose only; preserve quotations and protected content.", mandatory.force_local_spelling_llm));
+    }
+
+ // Assemble the JSON template and runtime inputs explicitly.
     let mut user = String::with_capacity(template.len() + fingerprint_text.len() + chunk.len() + 256);
     user.push_str(template);
     user.push_str("\n\nFINGERPRINT:\n");
@@ -234,26 +245,32 @@ pub fn apply_fingerprint(
         return Err("fingerprint must be a JSON object".to_string());
     }
 
-    // Preserve quoted material in non-fiction while allowing fictional dialogue to be rewritten.
+       let tunables = options.tunables.as_ref().unwrap_or_else(|| resources::tunables());
+    if !tunables.is_object() { return Err("tunables must be a JSON object".into()); }
+    let tunable = |path: &[&str]| path.iter().try_fold(tunables, |value, key| value.get(*key));
+    let tunable_u64 = |path: &[&str], default: u64| tunable(path).and_then(Value::as_u64).unwrap_or(default);
+    let tunable_f64 = |path: &[&str], default: f64| tunable(path).and_then(Value::as_f64).unwrap_or(default);
+
+ // Preserve quoted material in non-fiction while allowing fictional dialogue to be rewritten.
     let preserve_quotes = !options.fiction.unwrap_or_else(|| {
         filters::detect_fiction(
             markdown,
-            resources::tunable_u64(&["fiction_detection", "quote_span_min"], 6) as usize,
-            resources::tunable_f64(&["fiction_detection", "quoted_ratio_min"], 0.03),
-            resources::tunable_f64(&["fiction_detection", "quote_para_ratio_min"], 0.2),
-            resources::tunable_f64(&["fiction_detection", "quoted_ratio_force"], 0.08),
+            tunable_u64(&["fiction_detection", "quote_span_min"], 6) as usize,
+            tunable_f64(&["fiction_detection", "quoted_ratio_min"], 0.03),
+            tunable_f64(&["fiction_detection", "quote_para_ratio_min"], 0.2),
+            tunable_f64(&["fiction_detection", "quoted_ratio_force"], 0.08),
         )
     });
     let (masked, masks) = mask_all(markdown, preserve_quotes);
-    let max_tokens = resources::tunable_u64(&["chunking", "max_input_tokens"], 5750).min(config.max_prompt_tokens) as usize;
-    let level = options
+       let level = options
         .perplexity
         .as_deref()
-        .or_else(|| resources::tunable(&["perplexity_level"]).and_then(Value::as_str))
+        .or_else(|| tunable(&["perplexity_level"]).and_then(Value::as_str))
         .unwrap_or("default");
-    let profile = resources::tunable(&["perplexity_profiles", level])
+    let profile = tunable(&["perplexity_profiles", level])
         .ok_or_else(|| format!("unknown perplexity preset: {level}"))?;
-    let multiplier = profile["llm"]["temperature_multiplier"]
+       let max_tokens = profile["chunking"]["max_input_tokens"].as_u64().unwrap_or_else(|| tunable_u64(&["chunking", "max_input_tokens"], 5750)).min(config.max_prompt_tokens) as usize;
+ let multiplier = profile["llm"]["temperature_multiplier"]
         .as_f64()
         .unwrap_or(1.0);
     let min_chunks = profile["chunking"]["min_chunks_when_perturbing"]
@@ -261,8 +278,7 @@ pub fn apply_fingerprint(
         .unwrap_or(1) as usize;
     let estimate = text::estimate_tokens(&masked);
     let roster = config.model_roster(&options.roster)?;
-    let tunables = resources::tunables();
-    let controller = &tunables["humanization_controller"];
+       let controller = &tunables["humanization_controller"];
     let variance = &tunables["humanizer_variance"];
     let variance_seed = options.variance_seed.map(|seed| {
         if seed == 0 {
@@ -284,18 +300,18 @@ pub fn apply_fingerprint(
     };
     let chunks = chunk_text(&masked, budget);
     let indices = roster_indices(roster.len(), chunks.len(), options.roster_seed);
-    let summary_enabled = resources::tunable(&["chunking", "chunk_summary", "enabled"])
+    let summary_enabled = tunable(&["chunking", "chunk_summary", "enabled"])
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let summary_words =
-        resources::tunable_u64(&["chunking", "chunk_summary", "summary_words"], 50) as usize;
+        tunable_u64(&["chunking", "chunk_summary", "summary_words"], 50) as usize;
     let mut summary = String::new();
     let mut model_trace = Vec::new();
     let mut usage_trace = Vec::new();
 
-    let retries = options
+       let retries = if tunable(&["style_retry", "enabled"]).and_then(Value::as_bool) == Some(false) { 0 } else { options
         .max_retries
-        .unwrap_or_else(|| resources::tunable_u64(&["style_retry", "max_retries"], 1) as u32);
+        .unwrap_or_else(|| tunable_u64(&["style_retry", "max_retries"], 1) as u32) };
 
     // One shared pool of additional attempts across the entire rewrite. Every
     // chunk still receives an initial attempt even after retries are exhausted.
@@ -316,6 +332,7 @@ pub fn apply_fingerprint(
             variance_seed,
         );
         let mut feedback = Value::Null;
+        let mut previous_score: Option<(String, f64)> = None;
         let mut attempt = 0u32;
         let mut best_text = chunk.clone();
         let mut best_score = -1.0_f64;
@@ -354,6 +371,7 @@ pub fn apply_fingerprint(
                     &mut retry_budget,
                 ) {
                     Ok(completion) => {
+                        if options.debug { eprintln!("[MCP LLM] {}", completion.content); }
                         if let Some(usage) = completion.usage {
                             usage_trace.push(usage);
                         }
@@ -412,10 +430,7 @@ pub fn apply_fingerprint(
             } else {
                 Value::Null
             };
-            let score = compute_style_compliance(&chunk_fp, &candidate)
-                .get("score")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
+            let score = match previous_score.as_ref() { Some((previous, score)) if previous == &candidate => *score, _ => { let score = compute_style_compliance(&chunk_fp, &candidate).get("score").and_then(Value::as_f64).unwrap_or(0.0); previous_score = Some((candidate.clone(), score)); score } };
             // Retain only the highest-scoring candidate and its associated deviations.
             if score > best_score {
                 best_score = score;
@@ -431,7 +446,7 @@ pub fn apply_fingerprint(
             }
             // Controller feedback can request another pass, but cannot extend the retry budget.
             attempt += 1;
-            if (score >= resources::tunable_f64(&["style_retry", "threshold"], 0.59)
+            if (score >= tunable_f64(&["style_retry", "threshold"], 0.59)
                 && (feedback.is_null()
                     || attempt > controller["max_feedback_retries"].as_u64().unwrap_or(3) as u32))
                 || attempt > retries
@@ -469,7 +484,7 @@ pub fn apply_fingerprint(
     }
 
     // Apply deterministic rules while protected regions are still masked.
-    let mandatory = load_mandatory(resources::tunables());
+    let mandatory = load_mandatory(tunables);
     let spelling_rules = SpellingRules::from_json(&resources::SPELLING_RULES);
     let processed = apply_mandatory_humanizer(
         &masked,
