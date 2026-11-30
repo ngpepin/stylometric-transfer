@@ -46,13 +46,22 @@ pub fn is_valid_guid(value: &str) -> bool {
 }
 
 /// Path of the fingerprint JSON for `guid`.
-pub fn fingerprint_path(dir: &Path, guid: &str) -> PathBuf {
-    dir.join(format!("{guid}.fingerprint.json"))
+///
+/// Returns `None` for an unsafe GUID. This is the single choke point for
+/// GUID-to-path conversion, so no caller can escape the store directory.
+pub fn fingerprint_path(dir: &Path, guid: &str) -> Option<PathBuf> {
+    if !is_valid_guid(guid) {
+        return None;
+    }
+    Some(dir.join(format!("{guid}.fingerprint.json")))
 }
 
-/// Path of the metadata JSON for `guid`.
-pub fn meta_path(dir: &Path, guid: &str) -> PathBuf {
-    dir.join(format!("{guid}.meta.json"))
+/// Path of the metadata JSON for `guid`; `None` for an unsafe GUID.
+pub fn meta_path(dir: &Path, guid: &str) -> Option<PathBuf> {
+    if !is_valid_guid(guid) {
+        return None;
+    }
+    Some(dir.join(format!("{guid}.meta.json")))
 }
 
 /// Persist a fingerprint plus metadata; returns the GUID.
@@ -63,8 +72,8 @@ pub fn save(
 ) -> Result<String, String> {
     // Use one generated identifier for both the fingerprint and its metadata sidecar.
     let guid = uuid::Uuid::new_v4().to_string();
-    let fp_path = fingerprint_path(dir, &guid);
-    let meta_path = meta_path(dir, &guid);
+    let fp_path = fingerprint_path(dir, &guid).ok_or("invalid generated GUID")?;
+    let meta_path = meta_path(dir, &guid).ok_or("invalid generated GUID")?;
     std::fs::write(
         &fp_path,
         serde_json::to_string_pretty(fingerprint).map_err(|e| e.to_string())?,
@@ -80,12 +89,27 @@ pub fn save(
 
 /// Load a stored fingerprint by GUID.
 pub fn load(dir: &Path, guid: &str) -> Result<serde_json::Value, String> {
-    // Validate caller-controlled identifiers before constructing filesystem paths.
-    if !is_valid_guid(guid) {
-        return Err("invalid GUID".to_string());
-    }
-    let path = fingerprint_path(dir, guid);
+    // Validation happens inside `fingerprint_path`, the single choke point.
+    let path = fingerprint_path(dir, guid).ok_or_else(|| "invalid GUID".to_string())?;
     let raw = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     serde_json::from_str(&raw).map_err(|e| format!("invalid fingerprint JSON: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_guid_path_helpers_reject_unsafe_values() {
+        let dir = Path::new("fingerprint_store");
+        for guid in ["", "../outside", "/absolute", "a\\b", "a/b", "..", "a.b", "a\0b"] {
+            assert!(fingerprint_path(dir, guid).is_none(), "{guid:?}");
+            assert!(meta_path(dir, guid).is_none(), "{guid:?}");
+            assert_eq!(load(dir, guid).unwrap_err(), "invalid GUID");
+        }
+        assert!(fingerprint_path(dir, &"a".repeat(65)).is_none());
+        assert_eq!(fingerprint_path(dir, "safe-id_123"), Some(dir.join("safe-id_123.fingerprint.json")));
+        assert_eq!(meta_path(dir, "safe-id_123"), Some(dir.join("safe-id_123.meta.json")));
+    }
 }

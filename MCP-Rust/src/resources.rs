@@ -46,6 +46,40 @@ pub static SPELLING_RULES: Lazy<Value> = Lazy::new(|| {
         .expect("embedded config.local_spelling_rules.json is valid JSON")
 });
 
+/// Parse every embedded resource eagerly so a malformed build artifact fails
+/// fast at startup rather than panicking on the first tool call.
+pub fn prewarm() -> Result<(), String> {
+    // Validate raw JSON before accessing Lazy values, whose initializers expect
+    // valid embedded data. This reports malformed resources without panicking.
+    for (name, raw) in [
+        ("prompts.json", PROMPTS_JSON),
+        ("config.tunables.json", TUNABLES_JSON),
+        ("config.local_spelling_rules.json", SPELLING_RULES_JSON),
+        ("config.llm.json", LLM_CONFIG_JSON),
+    ] {
+        let parsed: Value = serde_json::from_str(raw)
+            .map_err(|e| format!("embedded {name} is invalid: {e}"))?;
+        if !parsed.is_object() {
+            return Err(format!("embedded {name} must be a JSON object"));
+        }
+    }
+    if !PROMPTS.is_object() {
+        return Err("embedded prompts.json must be a JSON object".into());
+    }
+    if !TUNABLES.is_object() {
+        return Err("embedded config.tunables.json must be a JSON object".into());
+    }
+    if !SPELLING_RULES.is_object() {
+        return Err("embedded config.local_spelling_rules.json must be a JSON object".into());
+    }
+    let schema: Value = serde_json::from_str(FINGERPRINT_SCHEMA_JSON)
+        .map_err(|e| format!("embedded style_fingerprint_schema.json is invalid: {e}"))?;
+    if !schema.is_object() {
+        return Err("embedded fingerprint schema must be a JSON object".into());
+    }
+    Ok(())
+}
+
 /// Return a prompt group (`fingerprint`, `apply`, `repair_json`, ...) by name.
 pub fn prompt_group(name: &str) -> Option<&'static Value> {
     PROMPTS.get(name)

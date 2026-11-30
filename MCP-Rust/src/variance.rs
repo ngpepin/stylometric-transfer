@@ -67,11 +67,24 @@ impl PythonRandom {
         y ^ (y >> 18)
     }
     /// Sample uniformly below n using rejection sampling, as in Python randbelow.
+    ///
+    /// Returns 0 for a degenerate bound instead of panicking: this runs inside
+    /// request handling, where a malformed tunable must not abort the server.
     pub fn below(&mut self, n: usize) -> usize {
-        assert!(n > 0 && n <= u32::MAX as usize);
+        if n == 0 {
+            return 0;
+        }
         let bits = usize::BITS - n.leading_zeros();
         loop {
-            let v = (self.next() >> (32 - bits)) as usize;
+            // Match CPython getrandbits: consume low-order words first and
+            // truncate only the final word. Preserve RNG progression for n=1.
+            let v = if bits <= 32 {
+                (self.next() >> (32 - bits)) as usize
+            } else {
+                let low = self.next() as u64;
+                let high = (self.next() >> (64 - bits)) as u64;
+                (low | (high << 32)) as usize
+            };
             if v < n {
                 return v;
             }
@@ -534,6 +547,15 @@ mod tests {
             (0..12).map(|_| r.below(3)).collect::<Vec<_>>(),
             vec![2, 0, 0, 2, 1, 0, 0, 0, 2, 0, 2, 2]
         );
+    }
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn python_random_mixed_bounds_reference() {
+        let mut r = PythonRandom::new(42);
+        assert_eq!(r.below(0), 0);
+        let bounds = [1usize, 3, 1, 4294967297, 9223372036854775809, 1, 3];
+        let expected = [0usize, 0, 0, 1051802512, 1603738325357503540, 0, 0];
+        assert_eq!(bounds.map(|n| r.below(n)), expected);
     }
     #[test]
     fn overlay_and_feedback() {

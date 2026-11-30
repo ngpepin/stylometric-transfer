@@ -93,7 +93,7 @@ impl LlmConfig {
             cfg.timeout_seconds = v;
         }
         if let Some(v) = data.get("max_retries").and_then(Value::as_u64) {
-            cfg.max_retries = v as u32;
+            cfg.max_retries = u32::try_from(v).map_err(|_| "max_retries exceeds u32 range")?;
         }
         if let Some(v) = data.get("backoff_base_seconds").and_then(Value::as_f64) {
             cfg.backoff_base_seconds = v;
@@ -248,12 +248,94 @@ fn truncate(s: &str, max: usize) -> String {
     }
     s.chars().take(max).collect()
 }
+/// Cached `ureq` agents keyed by timeout, so repeated calls reuse connections.
+static AGENT_CACHE: once_cell::sync::Lazy<
+    std::sync::Mutex<std::collections::BTreeMap<u64, ureq::Agent>>,
+> = once_cell::sync::Lazy::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+
+/// Return the cached transport agent for `timeout_seconds`, building it on first use.
+fn agent_for(timeout_seconds: u64) -> ureq::Agent {
+    let mut cache = AGENT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.entry(timeout_seconds).or_insert_with(|| {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(timeout_seconds)))
+            .http_status_as_error(false)
+            .build()
+            .into()
+    }).clone()
+}
+
+/// Validate configuration invariants at startup rather than at first request.
+pub fn validate_config(cfg: &LlmConfig) -> Result<(), String> {
+    if cfg.max_tokens == 0 {
+        return Err("max_tokens must be greater than zero".into());
+    }
+    if cfg.max_prompt_tokens == 0 {
+        return Err("max_prompt_tokens must be greater than zero".into());
+    }
+    // Input prompt budget and generated-token budget are independent limits.
+    if cfg.timeout_seconds == 0 {
+        return Err("timeout_seconds must be greater than zero".into());
+    }
+    if !(0.0..=2.0).contains(&cfg.temperature) {
+        return Err("temperature must be within [0, 2]".into());
+    }
+    if !cfg.backoff_base_seconds.is_finite() || !cfg.backoff_max_seconds.is_finite()
+        || cfg.backoff_base_seconds < 0.0 || cfg.backoff_max_seconds < cfg.backoff_base_seconds {
+        return Err("backoff bounds are inconsistent".into());
+    }
+    if cfg.base_url.trim().is_empty() {
+        return Err("base_url must not be empty".into());
+    }
+    if cfg.max_retries > 100 {
+        return Err("max_retries must not exceed 100".into());
+    }
+    for provider in &cfg.providers {
+        validate_config(provider)?;
+    }
+    Ok(())
+}
+
+/// Maximum extra provider attempts shared across one logical fingerprint or rewrite run.
+/// Initial requests remain available for every chunk; retries consume this budget.
+#[derive(Debug)]
+pub struct RetryBudget {
+    remaining: u32,
+}
+
+impl RetryBudget {
+    pub fn new(remaining: u32) -> Self { Self { remaining } }
+    pub fn take(&mut self) -> bool {
+        if self.remaining == 0 { return false; }
+        self.remaining -= 1;
+        true
+    }
+}
+
 /// POST to an OpenAI-compatible `/chat/completions` endpoint with retries.
 pub fn chat_completions(
     cfg: &LlmConfig,
     messages: &[Message],
     temperature: Option<f64>,
 ) -> Result<Completion, String> {
+    let mut budget = RetryBudget::new(cfg.max_retries);
+    chat_completions_budgeted(cfg, messages, temperature, &mut budget)
+}
+
+/// Execute a completion while charging transport retries to a shared budget.
+pub fn chat_completions_budgeted(
+    cfg: &LlmConfig,
+    messages: &[Message],
+    temperature: Option<f64>,
+    budget: &mut RetryBudget,
+) -> Result<Completion, String> {
+    validate_config(cfg)?;
+    let estimated_tokens = messages.iter().fold(2usize, |total, message| {
+        total.saturating_add(crate::text::estimate_tokens(&message.content)).saturating_add(4)
+    });
+    if estimated_tokens as u64 > cfg.max_prompt_tokens {
+        return Err(format!("LLM prompt exceeds max_prompt_tokens: estimated {estimated_tokens}, limit {}", cfg.max_prompt_tokens));
+    }
     let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let mut payload = json!({
         "model": cfg.model,
@@ -264,14 +346,16 @@ pub fn chat_completions(
     if let Some(think) = cfg.think {
         payload["think"] = json!(think);
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(cfg.timeout_seconds)))
-        .http_status_as_error(false)
-        .build()
-        .into();
+    // Build the transport agent once per process and reuse it: rebuilding it per
+    // call discards the connection pool and pays TLS setup on every chunk.
+    // Each configured timeout has its own pool. The cache lock is released
+    // before performing network I/O.
+    let agent = agent_for(cfg.timeout_seconds);
 
     let mut last_err = String::from("no attempts made");
+    let mut attempts_made = 0u32;
     for attempt in 0..=cfg.max_retries {
+        attempts_made += 1;
         let mut req = agent
             .post(&url)
             .header("Content-Type", "application/json")
@@ -295,27 +379,46 @@ pub fn chat_completions(
                         truncate(&body, 1000)
                     ));
                 } else {
-                    let data: Value = serde_json::from_str(&body)
-                        .map_err(|e| format!("invalid LLM JSON response: {e}"))?;
-                    let content = data
-                        .get("choices")
-                        .and_then(|c| c.get(0))
-                        .and_then(|c| c.get("message"))
-                        .and_then(|m| m.get("content"))
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| {
-                            format!("unexpected LLM response shape: {}", truncate(&body, 500))
-                        })?;
-                    return Ok(Completion {
-                        content: content.to_string(),
-                        usage: data.get("usage").cloned(),
-                    });
+                    // A truncated or garbled 2xx body is often transient, so treat a
+                    // JSON decode failure or unexpected shape as retryable rather than
+                    // terminal. Only a well-formed completion returns early.
+                    match serde_json::from_str::<Value>(&body) {
+                        Ok(data) => {
+                            match data
+                                .get("choices")
+                                .and_then(|c| c.get(0))
+                                .and_then(|c| c.get("message"))
+                                .and_then(|m| m.get("content"))
+                                .and_then(Value::as_str)
+                            {
+                                Some(content) => {
+                                    return Ok(Completion {
+                                        content: content.to_string(),
+                                        usage: data.get("usage").cloned(),
+                                    });
+                                }
+                                None => {
+                                    last_err = format!(
+                                        "unexpected LLM response shape (status {status}): {}",
+                                        truncate(&body, 500)
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            last_err = format!(
+                                "invalid LLM JSON response (status {status}): {e}: {}",
+                                truncate(&body, 500)
+                            );
+                        }
+                    }
                 }
             }
             Err(e) => last_err = format!("LLM transport error: {e}"),
         }
         // Cap exponential backoff before adding jitter to stagger repeated requests.
         if attempt < cfg.max_retries {
+            if !budget.take() { break; }
             let backoff =
                 (cfg.backoff_base_seconds * 2f64.powi(attempt as i32)).min(cfg.backoff_max_seconds);
             let jitter = rand::random::<f64>() * backoff * 0.2;
@@ -324,8 +427,80 @@ pub fn chat_completions(
     }
     Err(format!(
         "LLM call failed after {} attempts: {last_err}",
-        cfg.max_retries + 1
+        attempts_made
     ))
+}
+
+#[cfg(test)]
+mod robustness_tests {
+    use super::*;
+
+    #[test]
+    fn retries_garbled_2xx_response() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            for body in ["invalid JSON".to_string(), json!({"choices":[{"message":{"content":"OK"}}]}).to_string()] {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(std::time::Instant::now() < deadline, "mock request timed out");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(e) => panic!("mock accept failed: {e}"),
+                    }
+                };
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line.trim().is_empty() { break; }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0u8; length]).unwrap();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        });
+        let cfg = LlmConfig {
+            base_url: format!("http://{address}"),
+            max_retries: 1,
+            timeout_seconds: 5,
+            backoff_base_seconds: 0.0,
+            backoff_max_seconds: 0.0,
+            ..Default::default()
+        };
+        let mut budget = RetryBudget::new(1);
+        let result = chat_completions_budgeted(&cfg, &[Message::user("test")], None, &mut budget).unwrap();
+        server.join().unwrap();
+        assert_eq!(result.content, "OK");
+        assert!(!budget.take());
+    }
+
+    #[test]
+    fn shared_retry_budget_cannot_be_exceeded() {
+        let mut budget = RetryBudget::new(2);
+        assert!(budget.take());
+        assert!(budget.take());
+        assert!(!budget.take());
+        assert!(!budget.take());
+    }
+
+    #[test]
+    fn input_and_output_token_limits_are_independent() {
+        let config = LlmConfig { max_tokens: 6000, max_prompt_tokens: 4000, ..Default::default() };
+        assert!(validate_config(&config).is_ok());
+        let invalid = LlmConfig { max_prompt_tokens: 0, ..config };
+        assert!(validate_config(&invalid).is_err());
+    }
 }
 
 /// Parse model output into JSON, tolerating code fences and surrounding prose.
