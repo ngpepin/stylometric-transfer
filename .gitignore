@@ -32,3 +32,5 @@ excluded
 # Local Markdown Explorer metadata
 .mdexplore-*
 DESCRIPTION.md
+/humanizer_rules.mcp.cache.json
+/.humanizer-mcp-*

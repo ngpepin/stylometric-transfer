@@ -291,7 +291,16 @@ pub fn apply_fingerprint(
     // Derive the chunk budget from corpus variability and the selected variation preset.
     let factor = crate::variance::factor(fingerprint, &tunables["chunking"]["variance_aware"]);
     let provider_limit = roster.iter().map(|provider| provider.max_prompt_tokens).min().unwrap_or(config.max_prompt_tokens) as usize;
-    let budget = ((max_tokens as f64 * factor) as usize).max(1).min(provider_limit);
+    // Reserve space for the fingerprint, instructions, measurements and dynamic context.
+    let (planning_fp, planning_overlay) = crate::variance::overlay(fingerprint, controller, &profile["humanization_controller"], 1, variance_seed);
+ let sample = build_apply_prompt(&planning_fp, &compute_measurements(&masked), "", options);
+    let overhead = text::estimate_tokens_for_messages(sample.iter().map(|m| m.content.as_str()))
+        .saturating_add(text::estimate_tokens(&profile.to_string()))
+ .saturating_add(text::estimate_tokens(&planning_overlay.to_string()));
+    let reserve = (provider_limit / 10).max(256);
+    let available = provider_limit.saturating_sub(overhead).saturating_sub(reserve);
+    eprintln!("[MCP apply] Prompt limit: {}; estimated overhead: {}; dynamic reserve: {}; available source budget: {}", provider_limit, overhead, reserve, available);
+    let budget = ((max_tokens as f64 * factor) as usize).max(1).min(available.max(1));
     let perturbing = controller["enabled"].as_bool() == Some(true)
         || variance["enabled"].as_bool() == Some(true);
     let budget = if perturbing {
@@ -299,6 +308,18 @@ pub fn apply_fingerprint(
     } else {
         budget
     };
+    // If the static prompt alone cannot fit, no subdivision can repair it.
+    let minimum = build_apply_prompt(&planning_fp, &compute_measurements(""), "", options);
+    let minimum_tokens = text::estimate_tokens_for_messages(minimum.iter().map(|m| m.content.as_str()))
+ .saturating_add(text::estimate_tokens(&profile.to_string()));
+    if minimum_tokens >= provider_limit {
+        return Err(format!("Fingerprint and rewrite instructions require approximately {minimum_tokens} tokens, exceeding the available prompt budget of {provider_limit}; increase max_prompt_tokens or reduce fingerprint overhead"));
+    }
+    let budget = if available == 0 {
+        // The conservative reserve may exceed remaining space. Start with a
+        // practical cap and let exact assembled-prompt checks subdivide it.
+        max_tokens.min(provider_limit.saturating_sub(minimum_tokens)).max(1)
+    } else { budget };
     let chunks = chunk_text(&masked, budget);
     eprintln!("[MCP apply] Prepared {} chunks; input estimate: {} tokens; chunk budget: {}; perplexity: {}", chunks.len(), estimate, budget, level);
     let indices = roster_indices(roster.len(), chunks.len(), options.roster_seed);
@@ -322,10 +343,16 @@ pub fn apply_fingerprint(
     let mut deviations: Vec<Value> = Vec::new();
 
     // Keep each chunk on its assigned model, including all retries for that chunk.
-    for (index, chunk) in chunks.iter().enumerate() {
-        let config = &roster[indices[index]];
+    let max_depth = tunable_u64(&["chunking", "recovery_split_max_depth"], 2);
+    let min_chars = tunable_u64(&["chunking", "recovery_split_min_chars"], 800) as usize;
+    let mut work: std::collections::VecDeque<(String, usize, u64)> = chunks.into_iter().zip(indices.into_iter()).map(|(chunk, model)| (chunk, model, 0)).collect();
+    let mut total_chunks = work.len();
+    let mut index = 0usize;
+    while let Some((owned_chunk, model_index, depth)) = work.pop_front() {
+        let chunk = &owned_chunk;
+        let config = &roster[model_index];
         model_trace.push(config.model.clone());
-        eprintln!("[MCP apply] Chunk {}/{}: measuring {} words; model {}", index + 1, chunks.len(), text::word_count(chunk), config.model);
+        eprintln!("[MCP apply] Chunk {}/{}: measuring {} words; model {}", index + 1, total_chunks, text::word_count(chunk), config.model);
         let measurements = compute_measurements(chunk);
         let (chunk_fp, overlay) = crate::variance::overlay(
             fingerprint,
@@ -346,7 +373,7 @@ pub fn apply_fingerprint(
         loop {
             if attempt > 0 && !retry_budget.take() { break; }
             let mut messages = base_messages.clone();
-            eprintln!("[MCP apply] Chunk {}/{}: rewrite attempt {}/{}", index + 1, chunks.len(), attempt + 1, retries.saturating_add(1));
+            eprintln!("[MCP apply] Chunk {}/{}: rewrite attempt {}/{}", index + 1, total_chunks, attempt + 1, retries.saturating_add(1));
             if !overlay.is_null() {
                 messages[1]
                     .content
@@ -402,8 +429,9 @@ pub fn apply_fingerprint(
                 Err(error) => {
                     let permanent = error.starts_with("LLM prompt exceeds max_prompt_tokens")
                         || (400..500).filter(|status| *status != 429).any(|status| error.starts_with(&format!("LLM call failed ({status}):")));
+                    eprintln!("[MCP apply] Chunk {}/{}: {}", index + 1, total_chunks, error);
                     chunk_error = Some(error);
-                    eprintln!("[MCP apply] Chunk {}/{}: attempt failed; {}", index + 1, chunks.len(), if permanent { "permanent error" } else { "retryable error" });
+                    eprintln!("[MCP apply] Chunk {}/{}: attempt failed; {}", index + 1, total_chunks, if permanent { "permanent error" } else { "retryable error" });
                     if permanent { break; }
                     attempt += 1;
                     if attempt > retries {
@@ -438,7 +466,7 @@ pub fn apply_fingerprint(
             };
             let score = match previous_score.as_ref() { Some((previous, score)) if previous == &candidate => *score, _ => { let score = compute_style_compliance(&chunk_fp, &candidate).get("score").and_then(Value::as_f64).unwrap_or(0.0); previous_score = Some((candidate.clone(), score)); score } };
             // Retain only the highest-scoring candidate and its associated deviations.
-            eprintln!("[MCP apply] Chunk {}/{}: compliance {:.3}; target {:.3}; variance edits {}", index + 1, chunks.len(), score, tunable_f64(&["style_retry", "threshold"], 0.59), variance_ops.len());
+            eprintln!("[MCP apply] Chunk {}/{}: compliance {:.3}; target {:.3}; variance edits {}", index + 1, total_chunks, score, tunable_f64(&["style_retry", "threshold"], 0.59), variance_ops.len());
             if score > best_score {
                 best_score = score;
                 best_text = candidate;
@@ -459,6 +487,30 @@ pub fn apply_fingerprint(
                 || attempt > retries
             {
                 break;
+            }
+        }
+        // Recover locally rejected prompts without spending another provider retry.
+        if best_score < 0.0 && depth < max_depth && chunk.len() >= min_chars
+            && chunk_error.as_deref().is_some_and(|error| error.starts_with("LLM prompt exceeds max_prompt_tokens"))
+        {
+            let target = (text::estimate_tokens(chunk) / 2).max(1);
+            let parts = chunk_text(chunk, target);
+            if parts.len() > 1 && parts.iter().all(|part| part.len() < chunk.len()) {
+                let joined = parts.join("\n\n");
+                // Never discard or reorder source words during recovery.
+                if validate_placeholders(chunk, &joined, &masks).is_err()
+                    || !chunk.split_whitespace().eq(joined.split_whitespace())
+                {
+                    eprintln!("[MCP apply] Recovery split rejected: source content changed");
+                } else {
+                    eprintln!("[MCP apply] Chunk {}: oversized prompt; splitting into {} smaller chunks (depth {})", index + 1, parts.len(), depth + 1);
+                    total_chunks += parts.len() - 1;
+                    model_trace.pop();
+                    for part in parts.into_iter().rev() {
+                        work.push_front((part, model_index, depth + 1));
+                    }
+                    continue;
+                }
             }
         }
         // If every attempt failed, keep the original chunk (already `best_text`) and
@@ -486,9 +538,10 @@ pub fn apply_fingerprint(
                 .join(" ");
         }
         deviations.extend(best_deviations);
-        eprintln!("[MCP apply] Chunk {}/{} complete: {}", index + 1, chunks.len(), if best_score < 0.0 { "original preserved after failure".to_string() } else { format!("best compliance {:.3}", best_score) });
+        eprintln!("[MCP apply] Chunk {}/{} complete: {}", index + 1, total_chunks, if best_score < 0.0 { "original preserved after failure".to_string() } else { format!("best compliance {:.3}", best_score) });
         rewritten.push_str(&best_text);
         rewritten.push_str("\n\n");
+        index += 1;
     }
 
     // Apply deterministic rules while protected regions are still masked.
@@ -531,7 +584,7 @@ pub fn apply_fingerprint(
               "postprocess_changes": changes,
               "compliance": compliance,
               "style_match_probability": probability,
-    "chunks": chunks.len(),
+    "chunks": total_chunks,
     "perplexity": level,
     "chunk_models": model_trace,
     "llm_usage": usage_trace
@@ -638,7 +691,7 @@ mod tests {
     }
 
     #[test]
-    fn insufficient_prompt_budget_preserves_source_without_network() {
+    fn insufficient_prompt_budget_fails_before_network() {
         let config = crate::llm::LlmConfig {
             max_prompt_tokens: 1,
             max_retries: 0,
@@ -649,8 +702,8 @@ mod tests {
             fiction: Some(false),
             ..Default::default()
         };
-        let result = apply_fingerprint(&json!({}), "A finding.", &config, &options).unwrap();
-        assert!(result["deviations"].as_array().unwrap().iter().any(|d| d["rule_or_field"] == "apply.chunk"));
+        let error = apply_fingerprint(&json!({}), "A finding.", &config, &options).unwrap_err();
+        assert!(error.contains("prompt budget"));
     }
 
     #[test]

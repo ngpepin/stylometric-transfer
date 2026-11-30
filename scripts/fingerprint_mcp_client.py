@@ -5,6 +5,7 @@
 """Local CLI adapter for the Rust MCP server's newline-delimited stdio transport."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -147,26 +148,79 @@ class MCPClient:
     def close(self):
         if self.process is None:
             return
-        status('Stopping MCP server...')
+        # Repeated interrupts must not prevent reaping the private child.
+        handlers = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
         try:
-            self.process.stdin.close()
-        except OSError:
-            pass
-        try:
-            self.process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            self.process.terminate()
+            status('Stopping MCP server...')
             try:
-                self.process.wait(timeout=3)
+                self.process.stdin.close()
+            except OSError:
+                pass
+            try:
+                self.process.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
-        self.process.stdout.close()
-        status('MCP server stopped.')
-        self.process = None
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+            self.process.stdout.close()
+            self.process = None
+            status('MCP server stopped.')
+        finally:
+            for sig, handler in handlers.items():
+                signal.signal(sig, handler)
 
     def __exit__(self, *exc):
         self.close()
+
+
+def cached_guideline_rules(client, reference, raw, config, debug):
+    # Cache successful parses and time-limited regex fallbacks separately by source.
+    # Include the parser template and provider identity in the cache key.
+    template = (ROOT / 'MCP-Rust/resources/prompts.json').read_bytes()
+    identity = json.dumps([config.get('base_url'), config.get('model'), config.get('think'), config.get('max_tokens'), config.get('max_prompt_tokens')]).encode()
+    key = hashlib.sha256(b'mcp-guidelines-v2\0' + raw.encode() + template + identity).hexdigest()
+    cache = ROOT / 'humanizer_rules.mcp.cache.json'
+    try:
+        saved = read_json(cache)
+        if saved.get('key') == key:
+            source = saved.get('source', 'llm')
+            if source == 'regex' and time.time() >= saved.get('retry_after', 0):
+                raise ValueError('Fallback cache expired')
+            if source not in ('llm', 'regex'):
+                raise ValueError('Unknown guideline cache source')
+            rules = reference.normalize_humanizer_rules(saved.get('rules', []), source)
+            if rules:
+                status(f'Loaded cached MCP humanizer guidelines ({source}).')
+                return rules
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    status('Parsing humanizer guidelines via configured LLM...')
+    source = 'llm'
+    try:
+        rules = reference.normalize_humanizer_rules(client.call('parse_humanizer_guidelines', {'raw_guidelines': raw, 'debug': debug})['rules'], source)
+        if not rules:
+            raise ValueError('No usable guideline rules returned')
+    except Exception as exc:
+        status(f'Guideline parsing failed; using regex parser: {exc}')
+        source = 'regex'
+        rules = reference.normalize_humanizer_rules(reference.parse_humanizer_guidelines(raw), source)
+    if rules:
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=cache.parent, prefix='.humanizer-mcp-', delete=False) as stream:
+                temporary = Path(stream.name)
+                json.dump({'key': key, 'rules': rules, 'source': source, 'retry_after': time.time() + 3600 if source == 'regex' else None}, stream, ensure_ascii=False)
+            os.replace(temporary, cache)
+            status('Cached parsed MCP humanizer guidelines.')
+        except OSError as exc:
+            status(f'Could not cache guidelines: {exc}')
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+    return rules
 
 
 def apply_parser():
@@ -281,9 +335,8 @@ def run_apply(argv):
                 if raw:
                     rules = []
                     if not args.no_humanizer_llm_parse:
-                        status("Parsing humanizer guidelines via configured LLM...")
                         try:
-                            rules = reference.normalize_humanizer_rules(client.call("parse_humanizer_guidelines", {"raw_guidelines": raw, "debug": args.debug})["rules"], "llm")
+                            rules = cached_guideline_rules(client, reference, raw, config, args.debug)
                         except Exception as exc:
                             status(f"Guideline parsing failed; using regex parser: {exc}")
                     if not rules:

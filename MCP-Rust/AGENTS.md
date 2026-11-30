@@ -147,3 +147,7 @@ See BENCHMARKS.md for historical performance results; the latest changes have no
 ### Script lifecycle
 
 `install-update.sh` is build-only and must never launch or contact an MCP server. Use `run-server.sh` for HTTP startup and health checks; stdio clients manage their own server processes.
+
+### MCP large-document reliability
+
+Reserve fingerprint, measurement and instruction overhead before chunking. Validate assembled prompts, subdivide oversized chunks within configured recovery bounds, preserve source order and protected placeholders, and report failures explicitly. Keep input and generation limits independent. Cache successful guideline parses by source and provider identity.
