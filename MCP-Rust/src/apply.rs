@@ -278,7 +278,7 @@ pub fn apply_fingerprint(
     let perturbing = controller["enabled"].as_bool() == Some(true)
         || variance["enabled"].as_bool() == Some(true);
     let budget = if perturbing {
-        budget.min(estimate.div_ceil(min_chunks.max(1)).max(1))
+        budget.min(estimate.div_ceil(min_chunks.max(1)).max(200))
     } else {
         budget
     };

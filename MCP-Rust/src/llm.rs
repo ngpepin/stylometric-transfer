@@ -142,9 +142,10 @@ impl LlmConfig {
                 if let Some(provider) = self.providers.iter().find(|p| p.model == *model) {
                     return Ok(provider.clone());
                 }
-                let mut config = self.clone();
-                config.model = model.clone();
-                Ok(config)
+                if self.model == *model {
+                    return Ok(self.clone());
+                }
+                Err(format!("model is not in the configured roster: {model}"))
             })
             .collect()
     }
@@ -198,6 +199,7 @@ impl LlmConfig {
             if config.model.trim().is_empty() {
                 return Err("empty roster model".into());
             }
+            validate_config(&config)?;
             result.push(config);
         }
         if result.is_empty() {
