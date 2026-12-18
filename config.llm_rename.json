@@ -8,5 +8,7 @@
   "timeout_seconds": 320,
   "max_retries": 6,
   "backoff_base_seconds": 2.0,
-  "backoff_max_seconds": 20.0
+  "backoff_max_seconds": 20.0,
+  "think": true,
+  "reasoning_effort": "high"
 }

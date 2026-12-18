@@ -2707,6 +2707,8 @@ class LLMConfig:
     max_retries: int = 6
     backoff_base_seconds: float = 2.0
     backoff_max_seconds: float = 20.0
+    think: Optional[bool] = None
+    reasoning_effort: Optional[str] = None
 
 # Function: Load config.
 def load_config(path: Path) -> LLMConfig:
@@ -2725,6 +2727,8 @@ def load_config(path: Path) -> LLMConfig:
         max_retries=int(data.get("max_retries", 6)),
         backoff_base_seconds=float(data.get("backoff_base_seconds", 2.0)),
         backoff_max_seconds=float(data.get("backoff_max_seconds", 20.0)),
+        think=data.get("think"),
+        reasoning_effort=data.get("reasoning_effort"),
     )
 
 # Function: Call completions.
@@ -2742,6 +2746,12 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
         "max_tokens": cfg.max_tokens,
         "temperature": cfg.temperature
     }
+    if cfg.think is not None:
+        payload["think"] = cfg.think
+    if cfg.think and cfg.reasoning_effort:
+        payload["reasoning_effort"] = cfg.reasoning_effort
+    elif cfg.think and not cfg.reasoning_effort and ":11434/" in cfg.base_url:
+        payload["reasoning_effort"] = "high"
     last_err: Exception | None = None
     for attempt in range(cfg.max_retries + 1):
         try:
