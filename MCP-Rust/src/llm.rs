@@ -25,6 +25,8 @@ pub struct LlmConfig {
     pub providers: Vec<LlmConfig>,
     /// Optional provider-specific thinking flag; omitted from requests when unset.
     pub think: Option<bool>,
+    /// Optional reasoning effort level (e.g., "low", "medium", "high", "xhigh"); sent when thinking is enabled.
+    pub reasoning_effort: Option<String>,
  /// Optional structured output constraint for the current request.
  pub response_format: Option<Value>,
 }
@@ -45,6 +47,7 @@ impl Default for LlmConfig {
             extra_headers: Vec::new(),
             providers: Vec::new(),
             think: None,
+            reasoning_effort: None,
  response_format: None,
         }
     }
@@ -73,6 +76,7 @@ impl LlmConfig {
             serde_json::from_str(raw).map_err(|e| format!("invalid config JSON: {e}"))?;
         let mut cfg = LlmConfig::default();
         cfg.think = data.get("think").and_then(Value::as_bool);
+        cfg.reasoning_effort = data.get("reasoning_effort").and_then(Value::as_str).map(|s| s.to_string());
         if let Some(v) = data.get("api_key").and_then(Value::as_str) {
             cfg.api_key = v.to_string();
         }
@@ -165,7 +169,7 @@ impl LlmConfig {
         let mut result = Vec::new();
         // Begin with inherited connection settings, then overlay each roster entry.
         for entry in entries {
-            let mut data = json!({"api_key":self.api_key,"base_url":self.base_url,"model":self.model,"max_tokens":self.max_tokens,"max_prompt_tokens":self.max_prompt_tokens,"temperature":self.temperature,"timeout_seconds":self.timeout_seconds,"max_retries":self.max_retries,"backoff_base_seconds":self.backoff_base_seconds,"backoff_max_seconds":self.backoff_max_seconds,"think":self.think,"extra_headers":self.extra_headers.iter().cloned().collect::<std::collections::BTreeMap<_,_>>()});
+            let mut data = json!({"api_key":self.api_key,"base_url":self.base_url,"model":self.model,"max_tokens":self.max_tokens,"max_prompt_tokens":self.max_prompt_tokens,"temperature":self.temperature,"timeout_seconds":self.timeout_seconds,"max_retries":self.max_retries,"backoff_base_seconds":self.backoff_base_seconds,"backoff_max_seconds":self.backoff_max_seconds,"think":self.think,"reasoning_effort":self.reasoning_effort,"extra_headers":self.extra_headers.iter().cloned().collect::<std::collections::BTreeMap<_,_>>()});
             if let Some(model) = entry.as_str() {
                 data["model"] = json!(model);
             } else if let Some(overrides) = entry.as_object() {
@@ -349,10 +353,12 @@ pub fn chat_completions_budgeted(
     });
     if let Some(think) = cfg.think {
         payload["think"] = json!(think);
- // Ollama's OpenAI-compatible interface uses reasoning_effort.
- if cfg.base_url.contains(":11434/") {
- payload["reasoning_effort"] = json!(if think { "high" } else { "none" });
- }
+        if let Some(ref effort) = cfg.reasoning_effort {
+            payload["reasoning_effort"] = json!(effort);
+        } else if cfg.base_url.contains(":11434/") {
+            // Ollama's OpenAI-compatible interface uses reasoning_effort.
+            payload["reasoning_effort"] = json!(if think { "high" } else { "none" });
+        }
     }
  if let Some(format) = &cfg.response_format {
  payload["response_format"] = format.clone();

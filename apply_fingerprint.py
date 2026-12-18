@@ -36,7 +36,7 @@ import atexit
 import textwrap
 from pathlib import Path
 import copy
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import requests
 
@@ -5461,7 +5461,9 @@ class LLMConfig:
         max_prompt_tokens: int,
         max_retries: int,
         backoff_base_seconds: float,
-        backoff_max_seconds: float
+        backoff_max_seconds: float,
+        think: Optional[bool] = None,
+        reasoning_effort: Optional[str] = None
     ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
@@ -5474,6 +5476,8 @@ class LLMConfig:
         self.max_retries = max_retries
         self.backoff_base_seconds = backoff_base_seconds
         self.backoff_max_seconds = backoff_max_seconds
+        self.think = think
+        self.reasoning_effort = reasoning_effort
 
 def llm_provenance_parameters(cfg: LLMConfig) -> Dict[str, Any]:
     return {
@@ -5483,7 +5487,8 @@ def llm_provenance_parameters(cfg: LLMConfig) -> Dict[str, Any]:
         'max_prompt_tokens': cfg.max_prompt_tokens,
         'timeout_seconds': cfg.timeout_seconds,
         'max_retries': cfg.max_retries,
-        'think': None,
+        'think': cfg.think,
+        'reasoning_effort': cfg.reasoning_effort,
     }
 
 # Function: Load config.
@@ -5502,7 +5507,9 @@ def load_config(path: Path) -> LLMConfig:
         max_prompt_tokens=int(data.get("max_prompt_tokens", max_tokens)),
         max_retries=int(data.get("max_retries", 6)),
         backoff_base_seconds=float(data.get("backoff_base_seconds", 2.0)),
-        backoff_max_seconds=float(data.get("backoff_max_seconds", 20.0))
+        backoff_max_seconds=float(data.get("backoff_max_seconds", 20.0)),
+        think=data.get("think"),
+        reasoning_effort=data.get("reasoning_effort"),
     )
 
 
@@ -5594,6 +5601,8 @@ def load_llm_roster(path: Path, base_cfg: LLMConfig) -> List[LLMConfig]:
                 max_retries=max_retries,
                 backoff_base_seconds=backoff_base_seconds,
                 backoff_max_seconds=backoff_max_seconds,
+                think=overrides.get("think", base_cfg.think),
+                reasoning_effort=overrides.get("reasoning_effort", base_cfg.reasoning_effort),
             )
         )
 
@@ -5616,6 +5625,12 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
         "max_tokens": cfg.max_tokens,
         "temperature": cfg.temperature
     }
+    if cfg.think is not None:
+        payload["think"] = cfg.think
+    if cfg.think and cfg.reasoning_effort:
+        payload["reasoning_effort"] = cfg.reasoning_effort
+    elif cfg.think and not cfg.reasoning_effort and ":11434/" in cfg.base_url:
+        payload["reasoning_effort"] = "high"
     last_err: Exception | None = None
     for attempt in range(cfg.max_retries + 1):
         try:

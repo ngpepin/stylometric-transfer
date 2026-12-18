@@ -59,6 +59,7 @@
               "timeout_seconds",
               "max_retries",
               "think",
+              "reasoning_effort",
               "chunk_index",
               "recovery_depth",
               "purpose",
@@ -86,6 +87,12 @@
               "think": {
                 "type": [
                   "boolean",
+                  "null"
+                ]
+              },
+              "reasoning_effort": {
+                "type": [
+                  "string",
                   "null"
                 ]
               },

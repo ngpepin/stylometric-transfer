@@ -399,7 +399,8 @@ pub fn apply_fingerprint(
                 "model": config.model, "temperature": config.scaled_temperature(multiplier),
                 "max_tokens": config.max_tokens, "max_prompt_tokens": config.max_prompt_tokens,
                 "timeout_seconds": config.timeout_seconds, "max_retries": config.max_retries,
-                "think": config.think, "chunk_index": index + 1, "recovery_depth": depth,
+                "think": config.think, "reasoning_effort": config.reasoning_effort,
+                "chunk_index": index + 1, "recovery_depth": depth,
                 "purpose": "rewrite", "status": "attempted"
             });
             let outcome: Result<(Value, String), String> =
