@@ -281,7 +281,7 @@ Create `config.llm.json` in the project root (used by default):
 
 Notes:
 - Default lookup for `config.llm.json`: current working directory first, then the directory containing the Python scripts
-- Optional `config.llm.roster.json` (same lookup path) defines ordered model entries used by `--roster` (one model per chunk, cycling through the roster)
+- Optional `config.llm.roster.json` (same lookup path) defines ordered model entries used by `--roster` (one model per chunk, cycling through the roster). Entries may override `model`, `base_url`, `api_key`, `temperature`, token limits, retry/backoff fields, and `think`/`reasoning_effort`; omitted or blank values inherit from `config.llm.json`
 - `config.tunables.json` can override humanizer conflict thresholds (same search path as config.llm.json)
 - `fingerprint_api.py` uses the same config search behavior as the CLI tools and forwards settings to existing entry points (`fingerprint_style.py`, `apply_fingerprint.py`)
 - `max_prompt_tokens` controls chunking for large inputs (defaults to `max_tokens`; override per run with `--max-prompt-tokens`)
@@ -951,7 +951,7 @@ Notes and common gotchas:
 `--local-spelling-llm {none|canadian|australian|british|us}` overrides only `humanizer_mandatory.force_local_spelling_LLM`.  
 `--local-spelling-rules {none|canadian|australian|british|us}` overrides only `humanizer_mandatory.force_local_spelling_rules`.  
 `--perplexity {default|low|medium|high|extreme}` overrides tunables `perplexity_level` for a single run.  
-`--roster [int]` enables multi-model chunk routing from `config.llm.roster.json`; with an integer seed, each roster cycle is shuffled deterministically and no model repeats until all entries are used.  
+`--roster [int]` enables multi-model chunk routing from `config.llm.roster.json`; with an integer seed, each roster cycle is shuffled deterministically and no model repeats until all entries are used. Roster entries inherit `think`/`reasoning_effort` from `config.llm.json` unless explicitly overridden; blank or missing values keep the inherited defaults.  
 `--seed [int]` overrides `humanizer_variance.seed` for a single run (`0` or omitted value = random seed). The override also drives controller‑overlay sampling so both systems remain aligned.
 `--query perplexity` (or `--query=perplexity`) prints the configured perplexity level on a single line and exits; other arguments are ignored.
 

@@ -75,8 +75,21 @@ impl LlmConfig {
         let data: Value =
             serde_json::from_str(raw).map_err(|e| format!("invalid config JSON: {e}"))?;
         let mut cfg = LlmConfig::default();
-        cfg.think = data.get("think").and_then(Value::as_bool);
-        cfg.reasoning_effort = data.get("reasoning_effort").and_then(Value::as_str).map(|s| s.to_string());
+        cfg.think = match data.get("think") {
+            Some(Value::Bool(flag)) => Some(*flag),
+            Some(Value::String(flag)) => match flag.trim().to_ascii_lowercase().as_str() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            },
+            _ => None,
+        };
+        cfg.reasoning_effort = data
+            .get("reasoning_effort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
         if let Some(v) = data.get("api_key").and_then(Value::as_str) {
             cfg.api_key = v.to_string();
         }
@@ -181,6 +194,12 @@ impl LlmConfig {
                             }
                         }
                     } else {
+                        // Blank or null overrides keep the inherited default behaviour.
+                        let blank = value.is_null()
+                            || value.as_str().map(|s| s.trim().is_empty()).unwrap_or(false);
+                        if matches!(key.as_str(), "think" | "reasoning_effort") && blank {
+                            continue;
+                        }
                         data[key] = value.clone();
                     }
                 }
@@ -201,6 +220,24 @@ impl LlmConfig {
                 if data[key].as_f64().is_none() {
                     return Err(format!("invalid roster numeric field: {key}"));
                 }
+            }
+            let think_valid = match data.get("think") {
+                None | Some(Value::Null) | Some(Value::Bool(_)) => true,
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim().to_ascii_lowercase();
+                    trimmed.is_empty() || trimmed == "true" || trimmed == "false"
+                }
+                _ => false,
+            };
+            if !think_valid {
+                return Err("invalid roster field: think (expected a boolean)".into());
+            }
+            let effort_valid = match data.get("reasoning_effort") {
+                None | Some(Value::Null) | Some(Value::String(_)) => true,
+                _ => false,
+            };
+            if !effort_valid {
+                return Err("invalid roster field: reasoning_effort (expected a string)".into());
             }
             let config = Self::parse(&data.to_string())?;
             if config.model.trim().is_empty() {

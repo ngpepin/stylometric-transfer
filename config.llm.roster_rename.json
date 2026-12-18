@@ -11,7 +11,9 @@
       "timeout_seconds": 320,
       "max_retries": 6,
       "backoff_base_seconds": 2.0,
-      "backoff_max_seconds": 20.0
+      "backoff_max_seconds": 20.0,
+      "think": null,
+      "reasoning_effort": null
     },
     {
       "name": "slot-2",
@@ -24,7 +26,9 @@
       "timeout_seconds": 320,
       "max_retries": 6,
       "backoff_base_seconds": 2.0,
-      "backoff_max_seconds": 20.0
+      "backoff_max_seconds": 20.0,
+      "think": null,
+      "reasoning_effort": null
     },
     {
       "name": "slot-3",
@@ -37,7 +41,9 @@
       "timeout_seconds": 320,
       "max_retries": 6,
       "backoff_base_seconds": 2.0,
-      "backoff_max_seconds": 20.0
+      "backoff_max_seconds": 20.0,
+      "think": null,
+      "reasoning_effort": null
     }
   ]
 }

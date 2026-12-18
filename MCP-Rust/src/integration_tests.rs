@@ -226,18 +226,20 @@ fn mocked_multibatch_merge() {
 // Check inherited defaults, provider-specific overrides and header merging.
 fn provider_roster_inherits_and_overrides() {
     let path = std::env::temp_dir().join(format!("roster-{}.json", uuid::Uuid::new_v4()));
-    std::fs::write(&path,json!({"roster":["model-a",{"model":"model-b","base_url":"provider-b","api_key":"fixture-key","max_tokens":123,"extra_headers":{"X-Test":"override"}}]}).to_string()).unwrap();
+    std::fs::write(&path,json!({"roster":["model-a",{"model":"model-b","base_url":"provider-b","api_key":"fixture-key","max_tokens":123,"extra_headers":{"X-Test":"override"}},{"model":"model-c","think":null,"reasoning_effort":""},{"model":"model-d","think":false,"reasoning_effort":"low"}]}).to_string()).unwrap();
     let mut base = llm::LlmConfig {
         extra_headers: vec![
             ("X-Test".into(), "base".into()),
             ("X-Other".into(), "keep".into()),
         ],
+        think: Some(true),
+        reasoning_effort: Some("xhigh".into()),
         ..Default::default()
     };
     base.providers = base.load_roster(&path).unwrap();
     std::fs::remove_file(path).unwrap();
     let entries = base.model_roster(&[]).unwrap();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 4);
     assert_eq!(entries[0].base_url, base.base_url);
     assert_eq!(entries[1].base_url, "provider-b");
     assert_eq!(entries[1].api_key, "fixture-key");
@@ -248,6 +250,14 @@ fn provider_roster_inherits_and_overrides() {
     assert!(entries[1]
         .extra_headers
         .contains(&("X-Test".into(), "override".into())));
+    // Missing or blank think/reasoning_effort overrides inherit the base config.
+    for entry in &entries[..3] {
+        assert_eq!(entry.think, Some(true));
+        assert_eq!(entry.reasoning_effort, Some("xhigh".into()));
+    }
+    assert_eq!(entries[2].model, "model-c");
+    assert_eq!(entries[3].think, Some(false));
+    assert_eq!(entries[3].reasoning_effort, Some("low".into()));
     assert_eq!(
         base.model_roster(&["model-b".into()]).unwrap()[0].base_url,
         "provider-b"
