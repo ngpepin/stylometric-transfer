@@ -139,7 +139,7 @@ Avoid ambiguous terms like “clone” in public documentation.
   - Optional `lexicon_hints.json` can be used to inject preferred/avoided phrases into fingerprinting
 - `config.llm.roster.json`
   - Optional ordered roster used by `apply_fingerprint.py --roster`
-  - Supports per-entry OpenAI-compatible overrides (`model`, `base_url`, `api_key`, temperature, retry/backoff fields, token limits)
+  - Supports per-entry OpenAI-compatible overrides (`model`, `base_url`, `api_key`, temperature, retry/backoff fields, token limits, `think`, `reasoning_effort`); omitted or blank values inherit from `config.llm.json`
   - In seeded mode, each roster cycle is shuffled without repeating an entry until the cycle is exhausted
 - `config.tunables.json`
   - Overrides humanizer conflict thresholds for `apply_fingerprint.py`

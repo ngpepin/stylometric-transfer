@@ -164,23 +164,49 @@ class TestV18XRegression(unittest.TestCase):
             max_retries=2,
             backoff_base_seconds=1.0,
             backoff_max_seconds=2.0,
+            think=True,
+            reasoning_effort="high",
         )
         payload = {
             "roster": [
                 {"model": "gpt-4.1"},
                 {"model": "gpt-4.1-mini", "temperature": 0.3},
                 "gpt-4.1",
+                {"model": "gpt-4.1", "think": None, "reasoning_effort": ""},
+                {"model": "gpt-4.1", "think": False, "reasoning_effort": "low"},
             ]
         }
         with tempfile.TemporaryDirectory() as tmpdir:
             roster_path = Path(tmpdir) / "config.llm.roster.json"
             roster_path.write_text(json.dumps(payload), encoding="utf-8")
             entries = af.load_llm_roster(roster_path, base_cfg)
-        self.assertEqual(len(entries), 3)
+        self.assertEqual(len(entries), 5)
         self.assertEqual(entries[0].model, "gpt-4.1")
         self.assertEqual(entries[1].model, "gpt-4.1-mini")
         self.assertAlmostEqual(entries[1].temperature, 0.3)
         self.assertEqual(entries[2].base_url, "http://localhost:4141/v1")
+        # Missing or blank overrides inherit the base config values.
+        for entry in entries[:4]:
+            self.assertIs(entry.think, True)
+            self.assertEqual(entry.reasoning_effort, "high")
+        # Explicit overrides win.
+        self.assertIs(entries[4].think, False)
+        self.assertEqual(entries[4].reasoning_effort, "low")
+        # Invalid override types are rejected.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_dir = Path(tmpdir)
+            (bad_dir / "bad-think.json").write_text(
+                json.dumps({"roster": [{"model": "gpt-4.1", "think": "maybe"}]}),
+                encoding="utf-8",
+            )
+            (bad_dir / "bad-effort.json").write_text(
+                json.dumps({"roster": [{"model": "gpt-4.1", "reasoning_effort": 5}]}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                af.load_llm_roster(bad_dir / "bad-think.json", base_cfg)
+            with self.assertRaises(ValueError):
+                af.load_llm_roster(bad_dir / "bad-effort.json", base_cfg)
 
     def test_common_calibrated_probability_shrinks_for_short_text(self) -> None:
         long_text = common.calibrated_style_match_probability(

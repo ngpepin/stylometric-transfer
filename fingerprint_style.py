@@ -2715,6 +2715,13 @@ def load_config(path: Path) -> LLMConfig:
     # Load API configuration and apply defaults.
     data = json.loads(path.read_text(encoding="utf-8"))
     max_tokens = int(data.get("max_tokens", 6000))
+    think_value = data.get("think")
+    if isinstance(think_value, str):
+        normalized = think_value.strip().lower()
+        think_value = {"true": True, "false": False}.get(normalized) if normalized else None
+    effort_value = data.get("reasoning_effort")
+    if isinstance(effort_value, str):
+        effort_value = effort_value.strip() or None
     return LLMConfig(
         api_key=data["api_key"],
         base_url=data["base_url"].rstrip("/"),
@@ -2727,8 +2734,8 @@ def load_config(path: Path) -> LLMConfig:
         max_retries=int(data.get("max_retries", 6)),
         backoff_base_seconds=float(data.get("backoff_base_seconds", 2.0)),
         backoff_max_seconds=float(data.get("backoff_max_seconds", 20.0)),
-        think=data.get("think"),
-        reasoning_effort=data.get("reasoning_effort"),
+        think=think_value,
+        reasoning_effort=effort_value,
     )
 
 # Function: Call completions.

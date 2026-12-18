@@ -5496,6 +5496,13 @@ def load_config(path: Path) -> LLMConfig:
     # Load the API config JSON and apply defaults.
     data = json.loads(path.read_text(encoding="utf-8"))
     max_tokens = int(data.get("max_tokens", 6000))
+    think_value = data.get("think")
+    if isinstance(think_value, str):
+        normalized = think_value.strip().lower()
+        think_value = {"true": True, "false": False}.get(normalized) if normalized else None
+    effort_value = data.get("reasoning_effort")
+    if isinstance(effort_value, str):
+        effort_value = effort_value.strip() or None
     return LLMConfig(
         api_key=data["api_key"],
         base_url=data["base_url"],
@@ -5508,8 +5515,8 @@ def load_config(path: Path) -> LLMConfig:
         max_retries=int(data.get("max_retries", 6)),
         backoff_base_seconds=float(data.get("backoff_base_seconds", 2.0)),
         backoff_max_seconds=float(data.get("backoff_max_seconds", 20.0)),
-        think=data.get("think"),
-        reasoning_effort=data.get("reasoning_effort"),
+        think=think_value,
+        reasoning_effort=effort_value,
     )
 
 
@@ -5588,6 +5595,25 @@ def load_llm_roster(path: Path, base_cfg: LLMConfig) -> List[LLMConfig]:
         if not model:
             raise ValueError(f"Roster entry {idx} has an empty model.")
 
+        # Blank or missing think/reasoning_effort overrides keep the base config default.
+        think_override = overrides.get("think")
+        if think_override is None or (isinstance(think_override, str) and not think_override.strip()):
+            think = base_cfg.think
+        elif isinstance(think_override, bool):
+            think = think_override
+        elif isinstance(think_override, str) and think_override.strip().lower() in ("true", "false"):
+            think = think_override.strip().lower() == "true"
+        else:
+            raise ValueError(f"Invalid 'think' override in roster entry {idx}: expected a boolean.")
+
+        effort_override = overrides.get("reasoning_effort")
+        if effort_override is None or (isinstance(effort_override, str) and not effort_override.strip()):
+            reasoning_effort = base_cfg.reasoning_effort
+        elif isinstance(effort_override, str):
+            reasoning_effort = effort_override.strip()
+        else:
+            raise ValueError(f"Invalid 'reasoning_effort' override in roster entry {idx}: expected a string.")
+
         out.append(
             LLMConfig(
                 api_key=str(overrides.get("api_key", base_cfg.api_key)),
@@ -5601,8 +5627,8 @@ def load_llm_roster(path: Path, base_cfg: LLMConfig) -> List[LLMConfig]:
                 max_retries=max_retries,
                 backoff_base_seconds=backoff_base_seconds,
                 backoff_max_seconds=backoff_max_seconds,
-                think=overrides.get("think", base_cfg.think),
-                reasoning_effort=overrides.get("reasoning_effort", base_cfg.reasoning_effort),
+                think=think,
+                reasoning_effort=reasoning_effort,
             )
         )
 
