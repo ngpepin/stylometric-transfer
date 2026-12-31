@@ -1475,7 +1475,7 @@ The v1.8.x regression suite (no API calls) is found in `tests/test_v1_8_X_regres
 
 The original v2.0 aggregate regression runner remains available as `tests/run_v2_0_X_regression.sh`. Both versioned runners discover the current Python regression tests and exercise the current Rust implementation.
 
-The v2.1.x regression suite adds offline coverage of the author profile and its scoring, the checks after a rewrite, the LLM settings files and their checks, the MCP client, guideline cache and fallback recovery, CLI options, RPC errors and subprocess cleanup. It runs automatically in the smoke suite.
+The v2.1.x regression suite, which also covers v2.2, adds offline coverage of the author profile and its scoring, the checks after a rewrite, the LLM settings files and their checks, the MCP client, guideline cache and fallback recovery, CLI options, RPC errors and subprocess cleanup. It runs automatically in the smoke suite.
 
 ```bash
 python3 tests/test_v2_1_X_regression.py
@@ -1486,7 +1486,7 @@ Both versions must reproduce `MCP-Rust/testdata/style_profile.json` and `rewrite
 
 The full runner includes Python and Rust checks; use `--python-only` or `--rust-only` to isolate either implementation. Live inference requires `--llm-tests`.
 
-See [Release Notes (v2.1)](RELEASE_NOTES_v2.1.md) for changes since v2.0.
+See [Release Notes (v2.2)](RELEASE_NOTES_v2.2.md) for changes since v2.1.0, and [Release Notes (v2.1)](RELEASE_NOTES_v2.1.md) for the version before.
 
 An LLM connectivity check and the end-to-end fingerprint/apply smoke path can be enabled by passing `--llm-tests` to `run_smoke.sh`, which runs `tests/test_llm_smoke.py` using the same LLM settings.
 
