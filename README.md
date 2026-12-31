@@ -1509,7 +1509,7 @@ Both versions must reproduce `MCP-Rust/testdata/style_profile.json` and `rewrite
 
 The full runner includes Python and Rust checks; use `--python-only` or `--rust-only` to isolate either implementation. Live inference requires `--llm-tests`.
 
-See [Release Notes (v2.2)](RELEASE_NOTES_v2.2.md) for changes since v2.1.0, and [Release Notes (v2.1)](RELEASE_NOTES_v2.1.md) for the version before.
+See [Release Notes (v2.2.1)](RELEASE_NOTES_v2.2.1.md) for changes since v2.2.0, and [Release Notes (v2.2)](RELEASE_NOTES_v2.2.md) for changes since v2.1.0.
 
 An LLM connectivity check and the end-to-end fingerprint/apply smoke path can be enabled by passing `--llm-tests` to `run_smoke.sh`, which runs `tests/test_llm_smoke.py` using the same LLM settings.
 
