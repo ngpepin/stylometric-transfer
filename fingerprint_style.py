@@ -2773,6 +2773,32 @@ def ensure_author(metadata: Dict[str, Any], given_name: Optional[str], fallback:
         author["name"] = given_name or fallback
 
 
+# Fields of `templates` that hold a list of short descriptions.
+TEMPLATE_LISTS = (
+    "sentence_openers", "transition_openers", "paragraph_openers", "preferred_transitions",
+    "syntactic_patterns", "paragraph_moves", "rhetorical_moves",
+)
+
+
+# Function: Give the lists in templates the form that the schema expects.
+def normalize_templates(fingerprint: Dict[str, Any]) -> None:
+    # A model sometimes writes them as named entries, as one entry or as null.
+    templates = fingerprint.get("templates")
+    for field in TEMPLATE_LISTS if isinstance(templates, dict) else ():
+        value = templates.get(field, [])
+        if value is None:
+            templates[field] = []
+        elif isinstance(value, dict) and not {"name", "move", "pattern"} & value.keys():
+            templates[field] = [
+                {"name": name, **item} if isinstance(item, dict)
+                else f"{name}: {item}" if isinstance(item, str)
+                else {"name": name, "description": item}
+                for name, item in value.items()
+            ]
+        elif not isinstance(value, list):
+            templates[field] = [value]
+
+
 # Function: Load config.
 def load_config(path: Path) -> LLMConfig:
     # Load API configuration and apply defaults.
@@ -3861,6 +3887,7 @@ def main() -> int:
         if profile is not None:
             for name in style_profile.reconcile_targets(fingerprint, profile):
                 vprint(f"Widened targets.{name} to include the author's measured average.")
+        normalize_templates(fingerprint)
         normalize_lexicon_avoids(fingerprint, measurements, lexicon_hints, avoid_list)
         normalize_lexicon_spelling(fingerprint, local_spelling_rules, avoid_list)
         controls = fingerprint.get("controls")

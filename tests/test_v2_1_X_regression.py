@@ -1103,6 +1103,32 @@ class TestStarterFingerprintMatchesSchema(unittest.TestCase):
         starter["templates"]["syntactic_patterns"] = [7]
         self.assertEqual(len(self.problems(starter, schema, schema)), 1)
 
+    def test_templates_always_become_lists(self):
+        for written, expected in [
+            ({"concession": "often", "evidence": "rarely"}, ["concession: often", "evidence: rarely"]),
+            ({"concession": {"frequency": "often"}}, [{"name": "concession", "frequency": "often"}]),
+            ({"concession": ["often", 2]}, [{"name": "concession", "description": ["often", 2]}]),
+            ({"name": "concession", "frequency": "often"}, [{"name": "concession", "frequency": "often"}]),
+            ("concession", ["concession"]),
+            (None, []),
+            (["concession", {"move": "evidence"}], ["concession", {"move": "evidence"}]),
+        ]:
+            with self.subTest(written=written):
+                fingerprint = {"templates": {"rhetorical_moves": written, "other": {"kept": 1}}}
+                fs.normalize_templates(fingerprint)
+                self.assertEqual(fingerprint, {"templates": {"rhetorical_moves": expected, "other": {"kept": 1}}})
+        for unusable in ({}, {"templates": None}, {"templates": []}):
+            before = copy.deepcopy(unusable)
+            fs.normalize_templates(unusable)
+            self.assertEqual(unusable, before)
+
+    def test_the_model_is_told_the_form_of_every_template_field(self):
+        text = (ROOT / "prompts.json").read_text(encoding="utf-8")
+        self.assertEqual(text, (ROOT / "MCP-Rust/resources/prompts.json").read_text(encoding="utf-8"))
+        hint = json.loads(text)["fingerprint"]["schema_hint"]["templates"]
+        self.assertLessEqual(set(hint), set(fs.TEMPLATE_LISTS))
+        self.assertTrue(all(isinstance(form, list) for form in hint.values()), hint)
+
 
 class TestRewriteChecks(unittest.TestCase):
     """Checks of a rewrite against its source that need no language model."""

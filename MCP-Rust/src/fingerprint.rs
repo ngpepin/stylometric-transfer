@@ -363,7 +363,39 @@ fn finalize_fingerprint(
     corpus["documents"] = document_records(documents);
     corpus["size"] = json!({"words_est": corpus_words(documents)});
     default(corpus, "sampling", json!({"method": "evenly spaced author-voice excerpts"}), Value::is_object);
+    normalize_templates(&mut value);
     value
+}
+
+/// Fields of `templates` that hold a list of short descriptions.
+const TEMPLATE_LISTS: [&str; 7] = [
+    "sentence_openers", "transition_openers", "paragraph_openers", "preferred_transitions",
+    "syntactic_patterns", "paragraph_moves", "rhetorical_moves",
+];
+
+/// Give the lists in `templates` the form that the schema expects. A model sometimes
+/// writes them as named entries, as one entry or as null.
+fn normalize_templates(value: &mut Value) {
+    let Some(templates) = value.get_mut("templates").and_then(Value::as_object_mut) else { return };
+    for field in TEMPLATE_LISTS {
+        let Some(list) = templates.get_mut(field) else { continue };
+        *list = match list.take() {
+            Value::Null => json!([]),
+            Value::Array(items) => Value::Array(items),
+            Value::Object(entries) if !["name", "move", "pattern"].iter().any(|key| entries.contains_key(*key)) => entries
+                .into_iter()
+                .map(|(name, item)| match item {
+                    Value::String(text) => json!(format!("{name}: {text}")),
+                    Value::Object(mut item) => {
+                        item.entry("name").or_insert(json!(name));
+                        Value::Object(item)
+                    }
+                    other => json!({"name": name, "description": other}),
+                })
+                .collect(),
+            single => json!([single]),
+        };
+    }
 }
 
 fn corpus_words(documents: &[Document]) -> usize {
@@ -582,6 +614,29 @@ mod tests {
         let options = FingerprintOptions { fiction: Some(false), ..Default::default() };
         let error = build_fingerprint(&documents, &options, &LlmConfig::default()).unwrap_err();
         assert!(error.contains("no author-voice prose"), "{error}");
+    }
+
+    /// The Python version has the same cases.
+    #[test]
+    fn templates_always_become_lists() {
+        for (written, expected) in [
+            (json!({"concession": "often", "evidence": "rarely"}), json!(["concession: often", "evidence: rarely"])),
+            (json!({"concession": {"frequency": "often"}}), json!([{"name": "concession", "frequency": "often"}])),
+            (json!({"concession": ["often", 2]}), json!([{"name": "concession", "description": ["often", 2]}])),
+            (json!({"name": "concession", "frequency": "often"}), json!([{"name": "concession", "frequency": "often"}])),
+            (json!("concession"), json!(["concession"])),
+            (json!(null), json!([])),
+            (json!(["concession", {"move": "evidence"}]), json!(["concession", {"move": "evidence"}])),
+        ] {
+            let mut value = json!({"templates": {"rhetorical_moves": written, "other": {"kept": 1}}});
+            normalize_templates(&mut value);
+            assert_eq!(value["templates"], json!({"rhetorical_moves": expected, "other": {"kept": 1}}));
+            let errors = crate::validate::validate(&value);
+            assert!(!errors.iter().any(|error| error.starts_with("$.templates")), "{errors:?}");
+        }
+        let mut missing = json!({"templates": null});
+        normalize_templates(&mut missing);
+        assert_eq!(missing, json!({"templates": null}));
     }
 
     #[test]

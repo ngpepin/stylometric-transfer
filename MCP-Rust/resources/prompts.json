@@ -15,6 +15,7 @@
         "Embed the provided measurements verbatim under measurements.",
         "Use stance_signals and function_words to set explicit persona/stance targets and pronoun preferences where appropriate.",
         "Use templates_signals (sentence_openers, transition_openers) to seed templates and rhetorical moves.",
+      "Write every field of templates as an array of strings, as schema_hint shows, never as an object.",
         "Use paragraph.one_sentence_paragraph_rate and paragraph histograms to set paragraph rhythm targets; warn about overuse only relative to the author's baseline.",
         "Use rhetoric_moves and epistemic_profile to set explicit target ranges for argumentation and certainty bands.",
         "Use paragraph_cadence to set opening/closing sentence cadence targets.",
@@ -140,7 +141,11 @@
         "note": "preferred/avoid words/phrases and synonym preferences"
       },
       "templates": {
-        "note": "syntactic patterns, paragraph moves, rhetorical moves"
+        "sentence_openers": ["string"],
+        "transition_openers": ["string"],
+        "syntactic_patterns": ["string"],
+        "paragraph_moves": ["string"],
+        "rhetorical_moves": ["string: one move, how the author makes it and how often"]
       },
       "controls": {
         "note": "priority_order, strictness, rewrite_policy, humanizer_variance",

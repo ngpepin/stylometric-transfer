@@ -60,6 +60,7 @@ Avoid ambiguous terms like “clone” in public documentation.
     - Optionally rank rare-word candidates with the LLM (shared with common-phrase validation) to de-prioritize proper names
     - Validate common phrases via a separate LLM pass to remove OCR/citation noise (with deterministic prefilters for proper names, entity blacklist matches, and date patterns; disable with `--no-phrase-validation`)
     - Repair invalid JSON if necessary
+    - Turn the lists in `templates` into arrays when the model wrote another form (`normalize_templates`, also in `MCP-Rust/src/fingerprint.rs`: change both together)
     - Normalize verbose/duplicative `controls.rewrite_policy` clauses and filter `priority_order` to short tokens before writing the fingerprint
     - Normalize lexicon spelling to a US baseline (except literal hard avoids)
     - Add `measurements.style_profile` (see `style_profile.py`) after synthesis, and widen target ranges that exclude the author's own average. The profile is never sent to the LLM
