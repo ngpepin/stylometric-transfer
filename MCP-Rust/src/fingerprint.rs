@@ -92,15 +92,17 @@ fn representative_excerpt_covers_long_documents() {
 }
 
 /// Decide fiction vs non-fiction from tunables thresholds and the corpus.
-fn is_fiction(corpus: &str, forced: Option<bool>) -> bool {
+fn is_fiction(documents: &[Document], forced: Option<bool>) -> bool {
     if let Some(value) = forced {
         return value;
     }
+    let texts: Vec<&str> = documents.iter().map(|d| d.text.as_str()).collect();
+    let corpus = texts.join("\n\n");
     let span = resources::tunable_u64(&["fiction_detection", "quote_span_min"], 6) as usize;
     let ratio = resources::tunable_f64(&["fiction_detection", "quoted_ratio_min"], 0.03);
     let para_ratio = resources::tunable_f64(&["fiction_detection", "quote_para_ratio_min"], 0.2);
     let force_ratio = resources::tunable_f64(&["fiction_detection", "quoted_ratio_force"], 0.08);
-    filters::detect_fiction(corpus, span, ratio, para_ratio, force_ratio)
+    filters::detect_fiction(&corpus, span, ratio, para_ratio, force_ratio)
 }
 
 /// Join the documents and keep only the author's own prose.
@@ -116,6 +118,7 @@ fn corpus_voice(documents: &[Document], fiction: bool) -> String {
         QuoteMode::NonFiction
     };
     let (without_images, _) = filters::strip_base64_images(&joined);
+    drop(joined);
     filters::filter_author_voice(&without_images, mode)
 }
 
@@ -218,8 +221,7 @@ pub fn build_fingerprint(
     config: &LlmConfig,
 ) -> Result<Value, String> {
     let mut fingerprint = synthesize_fingerprint(documents, options, config)?;
-    let corpus: Vec<&str> = documents.iter().map(|d| d.text.as_str()).collect();
-    let fiction = is_fiction(&corpus.join("\n\n"), options.fiction);
+    let fiction = is_fiction(documents, options.fiction);
     // Added after synthesis: the model does not need the profile, and its size would cost tokens.
     if let Some(note) = style_profile::add_to(&mut fingerprint, &corpus_voice(documents, fiction)) {
         eprintln!("note: {note}");
@@ -233,8 +235,7 @@ pub fn refresh_profile(fingerprint: &mut Value, documents: &[Document], fiction:
     if !fingerprint["measurements"].is_object() {
         return Err("the fingerprint has no measurements".into());
     }
-    let corpus: Vec<&str> = documents.iter().map(|d| d.text.as_str()).collect();
-    let voice = corpus_voice(documents, is_fiction(&corpus.join("\n\n"), fiction));
+    let voice = corpus_voice(documents, is_fiction(documents, fiction));
     let note = style_profile::add_to(fingerprint, &voice);
     let segments = &fingerprint["measurements"]["style_profile"]["segments"];
     if segments.is_null() {
@@ -252,12 +253,7 @@ fn synthesize_fingerprint(
     if documents.is_empty() {
         return Err("no documents supplied".to_string());
     }
-    let corpus: String = documents
-        .iter()
-        .map(|d| d.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let fiction = is_fiction(&corpus, options.fiction);
+    let fiction = is_fiction(documents, options.fiction);
     let mut measurements = corpus_measurements(documents, fiction);
     if measurements["totals"]["total_words_est"].as_u64() == Some(0) {
         // A profile of nothing would match every text.

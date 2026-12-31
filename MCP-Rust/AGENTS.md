@@ -43,7 +43,7 @@ server needs is either compiled in via `include_str!` or supplied by the caller.
 | File | Responsibility |
 | --- | --- |
 | `src/main.rs` | CLI parsing, validation, config resolution, subcommands |
-| `src/mcp.rs` | JSON-RPC dispatch, typed tool arguments, eight-tool catalogue |
+| `src/mcp.rs` | JSON-RPC dispatch, typed tool arguments, nine-tool catalogue |
 | `src/transport.rs` | stdio reader and worker, cancellation, progress, HTTP listener, event streams, socket from systemd, idle exit |
 | `src/control.rs` | `RunControl`: cancellation and progress handle passed through a run |
 | `src/fingerprint.rs` | corpus -> voice filter -> measurements -> token-budgeted synthesis and merge |
@@ -65,6 +65,7 @@ server needs is either compiled in via `include_str!` or supplied by the caller.
 | `src/json_repair.rs` | lenient parsing and deterministic repair of model JSON |
 | `src/resources.rs` | embedded data, startup validation and accessors |
 | `src/store.rs` | GUID-addressed fingerprint store |
+| `src/usage.rs` | tally of the tokens that providers report, one line per answer, and its sums; both providers call `record` |
 | `src/settings.rs` | settings files, private overrides, placeholder checks and setup messages |
 | `src/validate.rs` | embedded fingerprint-schema validation |
 | `src/variance.rs` | seeded random sampling, controller overlays and bounded variation |

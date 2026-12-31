@@ -30,6 +30,7 @@ mod store;
 mod style_profile;
 mod text;
 mod transport;
+mod usage;
 mod validate;
 mod variance;
 

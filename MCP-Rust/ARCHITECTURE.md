@@ -27,7 +27,7 @@ Domain           protect  chunking  measurements  scoring  postprocess
                  spelling  filters  headings  text  variance  validate
 Infrastructure   llm.rs (HTTP client)   claude_code.rs (claude command)   json_repair.rs   control.rs
                  local_model.rs (loads a model on demand)
-                 settings.rs (private files, checks)   store.rs   resources.rs (+ build.rs)
+                 settings.rs (private files, checks)   store.rs   usage.rs (token tally)   resources.rs (+ build.rs)
 ```
 
 The domain layer principally takes `&str` / `&Value` and returns `Value` or
@@ -245,7 +245,7 @@ at chunk boundaries. A model call already in flight is aborted by the Claude Cod
 input, accepted work is finished; if stdout breaks, it is cancelled.
 
 **HTTP** is a minimal HTTP/1.1 JSON-RPC listener on a `TcpListener` with eight
-workers, sixteen queued connections, an 8 MiB request cap, a 64 KiB header cap and
+workers, sixteen queued connections, a 1 GiB request cap, a 64 KiB header cap and
 I/O deadlines. It refuses methods other than `POST` and non-loopback `Origin`s.
 Model-backed tools are answered as an event stream when the client accepts one. A
 failed write means that the client is gone and cancels the run. The listener is a local
@@ -268,13 +268,16 @@ because HTTP connections carry no session.
 
 ## 9. State
 
-The server is stateless apart from the fingerprint store:
+The server is stateless apart from the fingerprint store and the token tally:
 
 - `store::save` writes `<guid>.meta.json`, then `<guid>.fingerprint.json`, each
   through a temporary file, so a stored fingerprint is always complete
 - `store::load` validates the GUID before touching the filesystem
 - Directory resolution: explicit base, then `./fingerprint_store`, then
   `<exe-dir>/fingerprint_store`, then the system temp directory
+- `usage::record` appends one line of token counts per model answer to a file in the
+  user's data folder; `get_token_usage` adds the lines up. Appending needs no lock, so
+  several server processes can share the file
 
 `local_model.rs` keeps one entry per `base_url` with the state of the model process and
 the number of requests that use it. One thread per process starts, watches and ends it.

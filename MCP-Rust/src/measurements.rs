@@ -57,15 +57,15 @@ fn contains_entity(s: &str) -> bool {
 }
 
 /// Derive observed rare-word signals and a separate inventory of absent common words.
-fn lexical_signals(original: &[&str], tokens: &[String], stop: &BTreeSet<&str>) -> (Value, Value) {
+fn lexical_signals(original: &[&str], tokens: &[&str], stop: &BTreeSet<&str>) -> (Value, Value) {
     let mut counts = HashMap::<&str, usize>::new();
-    let mut caps = HashMap::<String, usize>::new();
+    let mut caps = HashMap::<&str, usize>::new();
     for t in tokens {
         *counts.entry(t).or_default() += 1;
     }
     for (t, normalized) in original.iter().zip(tokens) {
         if t.chars().next().is_some_and(char::is_uppercase) {
-            *caps.entry(normalized.clone()).or_default() += 1;
+            *caps.entry(normalized).or_default() += 1;
         }
     }
     // Adapt the rarity threshold to corpus size while keeping it tightly bounded.
@@ -473,12 +473,12 @@ pub const INFORMAL_SLANG_TERMS: &[&str] = &[
 ];
 
 /// Count tokens belonging to `terms` (both sides already lowercased).
-pub fn count_terms(tokens: &[String], terms: &[&str]) -> usize {
+pub fn count_terms(tokens: &[&str], terms: &[&str]) -> usize {
     if terms.is_empty() {
         return 0;
     }
     let set: BTreeSet<&str> = terms.iter().copied().collect();
-    tokens.iter().filter(|t| set.contains(t.as_str())).count()
+    tokens.iter().filter(|t| set.contains(*t)).count()
 }
 
 /// True when a lowercased sentence contains any marker substring.
@@ -548,8 +548,11 @@ fn punctuation_rates(counts: &[(&'static str, usize)], total_words: usize) -> Va
 /// style-compliance scorer both consume it.
 pub fn compute_measurements(text: &str) -> Value {
     let original_tokens = text::words(text);
-    let tokens_owned: Vec<String> = original_tokens.iter().map(|word| word.to_ascii_lowercase()).collect();
-    let total_words = tokens_owned.len();
+    // Borrow from one lowercase copy: a string per word would take several times the
+    // size of the corpus. ASCII case changes no byte positions, so the words are the same.
+    let lowercase = text.to_ascii_lowercase();
+    let tokens = text::words(&lowercase);
+    let total_words = tokens.len();
     let sentences = text::split_sentences(text);
     let sent_lens: Vec<usize> = sentences.iter().map(|s| text::word_count(s)).collect();
     let sent_hist = text::histogram(&sent_lens, &SENTENCE_BINS);
@@ -592,8 +595,8 @@ pub fn compute_measurements(text: &str) -> Value {
     for fw in FUNCTION_WORDS {
         fw_counts.insert(*fw, 0);
     }
-    for token in &tokens_owned {
-        if let Some(slot) = fw_counts.get_mut(token.as_str()) {
+    for token in &tokens {
+        if let Some(slot) = fw_counts.get_mut(token) {
             *slot += 1;
         }
     }
@@ -614,15 +617,15 @@ pub fn compute_measurements(text: &str) -> Value {
         .collect();
 
     // Stance signals (hedging / boosting / person).
-    let hedge_hits = count_terms(&tokens_owned, HEDGE_TERMS);
-    let booster_hits = count_terms(&tokens_owned, BOOSTER_TERMS);
-    let directive_hits = count_terms(&tokens_owned, DIRECTIVE_TERMS);
-    let first_hits = count_terms(&tokens_owned, FIRST_PERSON);
-    let second_hits = count_terms(&tokens_owned, SECOND_PERSON);
-    let third_hits = count_terms(&tokens_owned, THIRD_PERSON);
+    let hedge_hits = count_terms(&tokens, HEDGE_TERMS);
+    let booster_hits = count_terms(&tokens, BOOSTER_TERMS);
+    let directive_hits = count_terms(&tokens, DIRECTIVE_TERMS);
+    let first_hits = count_terms(&tokens, FIRST_PERSON);
+    let second_hits = count_terms(&tokens, SECOND_PERSON);
+    let third_hits = count_terms(&tokens, THIRD_PERSON);
     // Sentence openers and discourse-marker positions.
     let stop = stop_words();
-    let (lexical, absent_words) = lexical_signals(&original_tokens, &tokens_owned, &stop);
+    let (lexical, absent_words) = lexical_signals(&original_tokens, &tokens, &stop);
     let mut sent_openers: HashMap<String, usize> = HashMap::new();
     let mut transition_hits: HashMap<String, usize> = HashMap::new();
     let mut transition_start_hits = 0usize;
@@ -712,10 +715,10 @@ pub fn compute_measurements(text: &str) -> Value {
     }
 
     // Epistemic and syntax texture.
-    let speculative_hits = count_terms(&tokens_owned, SPECULATIVE_TERMS);
-    let probabilistic_hits = count_terms(&tokens_owned, PROBABILISTIC_TERMS);
-    let assertive_hits = count_terms(&tokens_owned, ASSERTIVE_TERMS);
-    let subordinator_hits = count_terms(&tokens_owned, SUBORDINATOR_TERMS);
+    let speculative_hits = count_terms(&tokens, SPECULATIVE_TERMS);
+    let probabilistic_hits = count_terms(&tokens, PROBABILISTIC_TERMS);
+    let assertive_hits = count_terms(&tokens, ASSERTIVE_TERMS);
+    let subordinator_hits = count_terms(&tokens, SUBORDINATOR_TERMS);
     let parenthetical_hits = text.matches('(').count() + text.matches(')').count();
     let appositive_hits = APPOSITIVE_RE.find_iter(&lowered).count();
 
@@ -726,7 +729,7 @@ pub fn compute_measurements(text: &str) -> Value {
         ("emotional_adjectives", EMOTIONAL_ADJECTIVE_TERMS),
         ("informal_slang", INFORMAL_SLANG_TERMS),
     ] {
-        let hits = count_terms(&tokens_owned, terms);
+        let hits = count_terms(&tokens, terms);
         avoidance_rates.insert(name.to_string(), json!(rate(hits, total_words)));
     }
 
@@ -737,8 +740,8 @@ pub fn compute_measurements(text: &str) -> Value {
     ]
     .into_iter()
     .collect();
-    let bigram_repeat = repeat_rate(&tokens_owned, 2, &ngram_stop, 3);
-    let trigram_repeat = repeat_rate(&tokens_owned, 3, &ngram_stop, 3);
+    let bigram_repeat = repeat_rate(&tokens, 2, &ngram_stop, 3);
+    let trigram_repeat = repeat_rate(&tokens, 3, &ngram_stop, 3);
 
     json!({
            "totals": {
@@ -835,14 +838,14 @@ pub fn compute_measurements(text: &str) -> Value {
 }
 /// Fraction of eligible n-gram occurrences that recur at least `min_count`
 /// times. Borrow token windows directly, avoiding an allocation per n-gram.
-fn repeat_rate(tokens: &[String], n: usize, stop: &BTreeSet<&str>, min_count: usize) -> f64 {
+fn repeat_rate(tokens: &[&str], n: usize, stop: &BTreeSet<&str>, min_count: usize) -> f64 {
     if n == 0 || tokens.len() < n {
         return 0.0;
     }
-    let mut counts: HashMap<&[String], usize> = HashMap::new();
+    let mut counts: HashMap<&[&str], usize> = HashMap::new();
     let mut total = 0usize;
     for chunk in tokens.windows(n) {
-        let stop_hits = chunk.iter().filter(|t| stop.contains(t.as_str())).count();
+        let stop_hits = chunk.iter().filter(|t| stop.contains(*t)).count();
         if stop_hits >= n.saturating_sub(1) {
             continue;
         }
@@ -862,7 +865,7 @@ mod tests {
 
     #[test]
     fn repetition_counts_occurrences_not_unique_phrases() {
-        let tokens = text::lowered_words("red blue red blue red blue");
+        let tokens = text::words("red blue red blue red blue");
         let stop = BTreeSet::new();
         assert_eq!(repeat_rate(&tokens, 2, &stop, 3), 3.0 / 5.0);
         assert_eq!(repeat_rate(&tokens, 3, &stop, 3), 0.0);

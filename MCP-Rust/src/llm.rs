@@ -734,6 +734,8 @@ pub fn chat_completions_budgeted(
                         // terminal. Only a well-formed completion returns early.
                         match serde_json::from_str::<Value>(&body) {
                             Ok(data) => {
+                                // Before any check: an unusable answer used tokens as well.
+                                crate::usage::record(cfg, data.get("model").and_then(Value::as_str), &data["usage"]);
                                 let choice = data.get("choices").and_then(|c| c.get(0));
                                 let truncated = choice
                                     .and_then(|c| c.get("finish_reason"))

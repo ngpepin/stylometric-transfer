@@ -73,7 +73,7 @@ Inspect the executable and its tools:
 /workspace/Projects/stylometric-transfer/MCP-Rust/target/release/stylometric-mcp tools
 ```
 
-You should find eight tools: `fingerprint`, `refresh_profile`, `apply`, `rate`, `similarity`, `get_fingerprint`, `parse_humanizer_guidelines`, and `get_roster`.
+You should find nine tools: `fingerprint`, `refresh_profile`, `apply`, `rate`, `similarity`, `get_fingerprint`, `parse_humanizer_guidelines`, `get_roster`, and `get_token_usage`.
 
 The release executable includes its prompts, tunables, spelling rules, and word lists. It does not require the parent Python application at runtime.
 
@@ -159,7 +159,7 @@ printf '%s\n' \
  | /workspace/Projects/stylometric-transfer/MCP-Rust/target/release/stylometric-mcp serve --config "$HOME/.config/stylometric-mcp/config.llm.json"
 ```
 
-Expect four JSON response lines, with IDs 1 through 4. Initialization should report `stylometric-mcp`, and `tools/list` should return the eight tools. `get_roster` returns the base model, current default activation, configured roster and available model IDs, without credentials or endpoint details. The initialized notification intentionally produces no response. No model invocation is needed.
+Expect four JSON response lines, with IDs 1 through 4. Initialization should report `stylometric-mcp`, and `tools/list` should return the nine tools. `get_roster` returns the base model, current default activation, configured roster and available model IDs, without credentials or endpoint details. The initialized notification intentionally produces no response. No model invocation is needed.
 
 If you run the `serve` command interactively without piping input, the process waits for JSON-RPC messages. That is normal; press Ctrl+C to exit. Do not run it permanently in another terminal for Hermes stdio integration: Hermes will launch its own subprocess.
 
@@ -177,7 +177,7 @@ hermes mcp add stylometric --url http://127.0.0.1:8791/mcp
 hermes config set mcp_servers.stylometric.timeout 1800
 ```
 
-Answer "n" when Hermes asks about authentication, and accept the eight tools. The second command raises Hermes' limit of 300 seconds for a tool call. The service reads the settings file and the store folder that the installer printed.
+Answer "n" when Hermes asks about authentication, and accept the nine tools. The second command raises Hermes' limit of 300 seconds for a tool call. The service reads the settings file and the store folder that the installer printed.
 
 ### Option A: Register using the Hermes CLI
 
@@ -190,7 +190,7 @@ hermes mcp add stylometric \
  --args serve --config "$HOME/.config/stylometric-mcp/config.llm.json"
 ```
 
-Keep `--args` last, because Hermes passes the remaining arguments to the subprocess. Complete any tool discovery and selection prompts displayed by Hermes. Allow the eight tools if you intend to use the full workflow.
+Keep `--args` last, because Hermes passes the remaining arguments to the subprocess. Complete any tool discovery and selection prompts displayed by Hermes. Allow the nine tools if you intend to use the full workflow.
 
 If `stylometric` is already registered, inspect the existing entry instead of blindly replacing it. Use the manual configuration method below to adjust it as needed.
 
@@ -230,6 +230,7 @@ mcp_servers:
         - get_fingerprint
         - parse_humanizer_guidelines
         - get_roster
+        - get_token_usage
       resources: false
       prompts: false
 ```
@@ -249,7 +250,7 @@ hermes mcp list
 hermes mcp test stylometric
 ```
 
-The test should connect and discover all eight tools. A successful discovery does not by itself prove that the LLM endpoint works or that rewriting is accurate.
+The test should connect and discover all nine tools. A successful discovery does not by itself prove that the LLM endpoint works or that rewriting is accurate.
 
 Start a new Hermes session:
 

@@ -242,7 +242,34 @@ pub fn request(
         pipe.recv_timeout(Duration::from_secs(5))
             .unwrap_or_default()
     };
-    parse_result(&text(stdout), &text(stderr), status.code(), cfg.max_tokens)
+    let stdout = text(stdout);
+    // Before any check: an unusable answer used tokens as well.
+    if let Ok(data) = serde_json::from_str::<Value>(&stdout) {
+        crate::usage::record(cfg, main_model(&data).as_deref(), &token_counts(&data));
+    }
+    parse_result(&stdout, &text(stderr), status.code(), cfg.max_tokens)
+}
+
+/// The command's token counts, in the form that other providers use.
+fn token_counts(data: &Value) -> Value {
+    let count = |key: &str| data["usage"][key].as_u64().unwrap_or(0);
+    let prompt = count("input_tokens")
+        + count("cache_creation_input_tokens")
+        + count("cache_read_input_tokens");
+    let completion = count("output_tokens");
+    json!({
+        "prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion,
+        "prompt_tokens_details": {"cached_tokens": count("cache_read_input_tokens")}
+    })
+}
+
+/// The model that wrote the answer; the command may use a small one for side tasks.
+fn main_model(data: &Value) -> Option<String> {
+    data["modelUsage"]
+        .as_object()?
+        .iter()
+        .max_by_key(|(_, usage)| usage["outputTokens"].as_u64())
+        .map(|(name, _)| name.clone())
 }
 
 /// Turn the command's JSON result into a completion.
@@ -314,26 +341,10 @@ fn parse_result(
     if text.trim().is_empty() {
         return Err("Claude Code returned an empty answer".into());
     }
-    let count = |key: &str| data["usage"][key].as_u64().unwrap_or(0);
-    let prompt = count("input_tokens")
-        + count("cache_creation_input_tokens")
-        + count("cache_read_input_tokens");
-    let completion = count("output_tokens");
-    let model = data["modelUsage"]
-        .as_object()
-        .and_then(|models| {
-            models
-                .iter()
-                .max_by_key(|(_, usage)| usage["outputTokens"].as_u64())
-        })
-        .map(|(name, _)| name.clone());
     Ok(Completion {
         content: text.to_string(),
-        usage: Some(json!({
-            "prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion,
-            "prompt_tokens_details": {"cached_tokens": count("cache_read_input_tokens")}
-        })),
-        model,
+        usage: Some(token_counts(&data)),
+        model: main_model(&data),
         truncated: false,
     })
 }

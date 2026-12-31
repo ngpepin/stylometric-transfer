@@ -44,7 +44,7 @@ For installation, configuration and usage, continue with the Python reference se
 
 ### Rust MCP: start here for agent integration
 
-[`MCP-Rust/`](MCP-Rust/) contains `stylometric-mcp`, an independently runnable Rust implementation intended for MCP clients such as Hermes and OpenClaw. Its eight MCP tools are `fingerprint`, `refresh_profile`, `apply`, `rate`, `similarity`, `get_fingerprint`, `parse_humanizer_guidelines` and `get_roster`. Clients can discover allowed models and enable, disable, reorder or seed model rotation per rewrite request without restarting the server. It also provides direct fingerprinting, rewriting and schema-validation commands.
+[`MCP-Rust/`](MCP-Rust/) contains `stylometric-mcp`, an independently runnable Rust implementation intended for MCP clients such as Hermes and OpenClaw. Its nine MCP tools are `fingerprint`, `refresh_profile`, `apply`, `rate`, `similarity`, `get_fingerprint`, `parse_humanizer_guidelines`, `get_roster` and `get_token_usage`. Clients can discover allowed models and enable, disable, reorder or seed model rotation per rewrite request without restarting the server. It also provides direct fingerprinting, rewriting and schema-validation commands.
 
 From the repository root, build and inspect the server:
 

@@ -197,6 +197,15 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         },
         {
+            "name": "get_token_usage",
+            "description": "Tokens that language models have used for this server so far, as the providers reported them: in total, by model and by day (UTC). `cached_input_tokens` are part of `input_tokens`.",
+            "annotations": local,
+            "inputSchema": {
+                "type": "object",
+                "properties": {"days": {"type": "integer", "minimum": 1, "description": "Count only the last days, today included; 1 means today. Everything since the tally began when omitted."}}
+            }
+        },
+        {
             "name": "parse_humanizer_guidelines",
             "description": "Parse supplied humanizer guidelines into structured rules.",
             "annotations": {"readOnlyHint": true, "openWorldHint": true},
@@ -356,6 +365,7 @@ fn call_tool_controlled(
                 "available_models": available
             }))
         }
+        "get_token_usage" => crate::usage::summary(arg_u64(args, "days")?),
         "parse_humanizer_guidelines" => {
             let raw = arg_name(args, "raw_guidelines")?.ok_or("raw_guidelines is required")?;
             config.require_ready()?;

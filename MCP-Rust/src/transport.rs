@@ -17,12 +17,13 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Hard cap on an HTTP request (headers + body) so a bogus Content-Length
-/// cannot grow the buffer without bound.
-const MAX_HTTP_REQUEST: usize = 8 * 1024 * 1024;
+/// cannot grow the buffer without bound. Large enough for a corpus of many books.
+const MAX_HTTP_REQUEST: usize = 1024 * 1024 * 1024;
 /// Cap on the request line and headers alone.
 const MAX_HTTP_HEADERS: usize = 64 * 1024;
-/// Per-read/per-write timeout so a stalled client cannot block a worker.
 const NO_STREAM: &str = "405 Method Not Allowed";
+/// Time to receive a whole request, and to write each part of an answer, so that a
+/// stalled client cannot block a worker.
 const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(30);
 /// Pause between signs of life while a client waits for a long tool call. Clients
 /// give up on a silent connection after one to five minutes.
@@ -320,7 +321,10 @@ fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, Http
     let end = header_end
         .checked_add(length)
         .filter(|end| *end <= MAX_HTTP_REQUEST)
-        .ok_or_else(|| HttpError::new(TOO_LARGE, "request too large"))?;
+        .ok_or_else(|| {
+            let limit = MAX_HTTP_REQUEST / (1024 * 1024 * 1024);
+            HttpError::new(TOO_LARGE, format!("request too large; the limit is {limit} GB"))
+        })?;
     let expects_continue = header_value(&head, "Expect")
         .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"));
     if expects_continue && buffer.len() < end {
@@ -338,10 +342,10 @@ fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, Http
     }
     let accepts_events = header_value(&head, "Accept")
         .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
-    Ok(Some(HttpRequest {
-        body: buffer[header_end..end].to_vec(),
-        accepts_events,
-    }))
+    // Cut the body out in place: a second copy of a large corpus would be wasteful.
+    buffer.truncate(end);
+    buffer.drain(..header_end);
+    Ok(Some(HttpRequest { body: buffer, accepts_events }))
 }
 
 /// Send a complete response; an absent body is allowed for `202 Accepted`.
@@ -395,7 +399,9 @@ fn handle_http_connection(stream: &mut TcpStream, config: &LlmConfig) -> Result<
             return if error.status == NO_STREAM { Ok(()) } else { Err(error.message) };
         }
     };
-    match serde_json::from_slice::<Value>(&body) {
+    let message = serde_json::from_slice::<Value>(&body);
+    drop(body); // It can be large, and a tool call can take minutes.
+    match message {
         Ok(message) if accepts_events && calls_llm_tool(&message) => {
             stream_answer(stream, &message, config)
         }
@@ -531,6 +537,16 @@ fn has_work(listener: &TcpListener, limit: Duration, activity: &Activity) -> Res
     }
 }
 
+/// Give freed memory back to the system, which the GNU allocator would otherwise keep:
+/// several gigabytes after a request of one.
+fn return_free_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: the function takes no pointers and may be called at any time.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// Serve JSON-RPC over a minimal HTTP/1.1 listener (one request per connection).
 ///
 /// With `idle_exit`, return once there was nothing to do for that long.
@@ -562,6 +578,7 @@ pub fn serve_http(listener: TcpListener, idle_exit: Option<Duration>, config: &L
             if let Err(e) = handle_http_connection(&mut stream, &config) {
                 eprintln!("request error: {e}");
             }
+            return_free_memory();
         });
     }
     loop {
@@ -887,9 +904,9 @@ mod http_robustness_tests {
     #[test]
     fn rejects_oversized_and_invalid_lengths() {
         assert!(
-            exchange(b"POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n")
+            exchange(format!("POST / HTTP/1.1\r\nContent-Length: {MAX_HTTP_REQUEST}\r\n\r\n").as_bytes())
                 .unwrap_err()
-                .contains("too large")
+                .contains("too large; the limit is 1 GB")
         );
         assert!(exchange(b"POST / HTTP/1.1\r\nContent-Length: abc\r\n\r\n").is_err());
         assert!(exchange(b"POST / HTTP/1.1\r\n\r\n").is_err());
@@ -911,9 +928,10 @@ mod http_robustness_tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut server, _) = listener.accept().unwrap();
-        client.write_all(request).unwrap();
+        // Read at the same time: a large request does not fit in the socket's buffers.
         let worker =
             std::thread::spawn(move || handle_http_connection(&mut server, &LlmConfig::default()));
+        client.write_all(request).unwrap();
         let mut reply = String::new();
         client.read_to_string(&mut reply).unwrap();
         drop(client);
@@ -956,7 +974,7 @@ mod http_robustness_tests {
             (b"GET / HTTP/1.1\r\n\r\n".to_vec(), "405 "),
             (b"POST / HTTP/1.1\r\n\r\n".to_vec(), "411 "),
             (
-                b"POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n".to_vec(),
+                format!("POST / HTTP/1.1\r\nContent-Length: {MAX_HTTP_REQUEST}\r\n\r\n").into_bytes(),
                 "413 ",
             ),
             (huge.into_bytes(), "431 "),
@@ -970,6 +988,15 @@ mod http_robustness_tests {
         assert!(converse(b"GET / HTTP/1.1\r\n\r\n")
             .0
             .contains("Allow: POST"));
+    }
+
+    #[test]
+    fn a_large_corpus_fits_in_one_request() {
+        let text = "word ".repeat(4 * 1024 * 1024); // 20 MB
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"text": text}}).to_string();
+        let (reply, result) = converse(&post("", &body));
+        assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+        assert!(result.is_ok());
     }
 
     #[test]

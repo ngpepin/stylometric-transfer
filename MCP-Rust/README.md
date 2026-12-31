@@ -178,6 +178,7 @@ asks for an unknown revision is offered the newest listed here.
   progress, if the request has a `progressToken`, a sign of life every 15 seconds, and
   the result. If the client disconnects, the run stops before its next model call. Other
   clients get plain JSON. `notifications/cancelled` works over stdio only.
+  A request may be up to 1 GB, enough for a corpus of many books.
   `--idle-exit SECONDS` ends the server when it has nothing to do (Linux). The listener
   can take over one socket from systemd; `--bind` is then not used.
 
@@ -193,6 +194,7 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`. Unknown methods retur
 | `apply` | Rewrite Markdown to match a fingerprint | `markdown` (required), `fingerprint` or `guid`, `fiction`, `person`, `author_name`, `max_retries`, `perplexity`, `variance_seed`, `roster_enabled`, `roster`, `roster_seed`, `tunables`, `humanizer_rules`, `debug` |
 | `get_roster` | Discover allowed models and the server's default rotation policy | None |
 | `parse_humanizer_guidelines` | Parse supplied guideline text using the base model | `raw_guidelines` (required), `debug` |
+| `get_token_usage` | [Tokens used so far](#token-tally): in total, by model and by day | `days` |
 | `rate` | Score text against a fingerprint | `text` (required), `fingerprint` or `guid` |
 | `similarity` | Compare two fingerprints | `fingerprint_a`/`guid_a`, `fingerprint_b`/`guid_b` |
 | `get_fingerprint` | Fetch a stored fingerprint | `guid` (required) |
@@ -383,6 +385,24 @@ Directory resolution is runtime-only, so no build paths are baked in:
 4. system temp directory
 
 GUIDs are validated (alphanumeric, `-`, `_`, max 64 chars) to prevent path escape.
+
+## Token tally
+
+The server counts the tokens that every language model answer used. Ask for the sums with
+the tool `get_token_usage`: in total, by model, and for each of the latest 31 days with
+answers. `{"days": 7}` limits all of them to the last seven days, today included. Days
+begin at midnight UTC.
+
+The counts are those that the provider reports: an answer without them is not counted, nor
+is a request that failed or was cancelled before an answer arrived. `cached_input_tokens`
+are part of `input_tokens`; many providers charge less for them.
+
+Each answer adds one line to `~/.local/share/stylometric-mcp/token_usage.jsonl`
+(`%LOCALAPPDATA%\stylometric-mcp\` on Windows). The service, stdio servers and the
+command line of the same user share the file, so the tally survives restarts. A line holds
+the time, the provider type, the model name and the counts, and none of your text. Delete
+the file to start again. `STYLOMETRIC_MCP_USAGE_FILE` names another file; set it to an
+empty value to keep no tally. The Python programs do not add to it.
 
 ---
 
