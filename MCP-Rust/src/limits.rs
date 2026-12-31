@@ -48,7 +48,7 @@ pub fn resolve(cfg: &LlmConfig, text_tokens: usize, control: &RunControl) -> Llm
     let assumed = cfg.provider == Provider::ClaudeCode && known(&cfg).is_none();
     eprintln!(
         "[MCP provider] {} {}: context {}; output {}; using {} tokens of prompt and {} of output",
-        if assumed { "Limits not known yet; assuming the least for" } else { "Limits of" },
+        if assumed { "Using safe minimum limits for" } else { "Limits of" },
         cfg.model,
         limits.context.map_or("not reported".into(), |n| n.to_string()),
         limits.output.map_or("not reported".into(), |n| n.to_string()),

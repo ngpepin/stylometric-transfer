@@ -123,6 +123,9 @@ Avoid ambiguous terms like “clone” in public documentation.
   - Bash wrappers around the Python entry points
   - Pass all CLI args through unchanged
   - `scripts/fingerprint_api_harness.sh` seeds a default `API_PORT` constant (`8765`) and still allows runtime override via `--api`
+- `scripts/fingerprint_mcp_client.py`
+  - Client of the Rust server for the `*_MCP.sh` wrappers. Starts a private server over stdio, or uses the running one in `STYLO_MCP_URL` if it answers within `SERVICE_TIMEOUT`
+  - Falls back to a private server only before a tool call. Never repeat a failed call, because it may have used the model. A run with settings of its own must not use the running server, which has its own settings
 - `stylometric-transfer.sh`
   - Launcher for the built Rust server; passes all arguments through and defaults to `serve`
 - `deploy/Linux/build.sh`, `deploy/Windows/build.bat`, `*.spec`, `requirements.txt`

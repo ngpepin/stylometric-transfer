@@ -2,20 +2,26 @@
 # Licensed under the PolyForm Noncommercial License 1.0.0.
 # Copyright (c) 2026 Nicolas Pepin (npepin@umiquity.com).
 # See LICENSE.md for full license text and terms.
-"""Local CLI adapter for the Rust MCP server's newline-delimited stdio transport."""
+"""Local CLI adapter for the Rust MCP server.
+
+Starts a private server over stdio, or uses the running one that STYLO_MCP_URL names.
+"""
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import queue
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from urllib.parse import urlsplit
 import webbrowser
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +37,7 @@ from common import (  # noqa: E402
 
 LEVELS = ('default', 'low', 'medium', 'high', 'extreme')
 LOCALES = ('none', 'canadian', 'australian', 'british', 'us')
+SERVICE_TIMEOUT = 5  # Seconds a running server has to answer before a private one is started.
 
 
 def status(message):
@@ -68,12 +75,34 @@ def server_binary():
     return binary
 
 
-class MCPClient:
-    """Own exactly one private server process and close it on every exit path."""
+def running_server(config, special=None):
+    """Address of the running server to try first, or None if this run needs a private one.
 
-    def __init__(self, config, store=None):
+    A running server has settings of its own, so it only serves runs with the usual ones.
+    """
+    url = os.environ.get('STYLO_MCP_URL', '').strip()
+    if not url:
+        return None
+    if special is None and Path(config).resolve() != (ROOT / LLM_CONFIG_FILENAME).resolve():
+        special = 'another settings file'
+    if special is not None:
+        status(f'This run needs a private MCP server, because of {special}.')
+        return None
+    return url
+
+
+class MCPClient:
+    """Use the running server at `url` if it answers, else own exactly one private process.
+
+    Every exit path closes the private process, or the connection to the running server.
+    """
+
+    def __init__(self, config, store=None, url=None):
         self.config = config
         self.store = store
+        self.url = url
+        self.address = None  # Set while a running server is used.
+        self.socket = None  # Connection of the request in progress there.
         self.process = None
         self.responses = queue.Queue()
         self.request_id = 0
@@ -82,6 +111,8 @@ class MCPClient:
             raise ValueError('STYLO_MCP_TIMEOUT must be a positive number of seconds')
 
     def __enter__(self):
+        if self.url and self.join():
+            return self
         binary = server_binary()
         env = os.environ.copy()
         if self.store is not None:
@@ -90,17 +121,83 @@ class MCPClient:
         self.process = subprocess.Popen([str(binary), 'serve', '--config', str(self.config)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf-8', bufsize=1, env=env, start_new_session=True)
         try:
             threading.Thread(target=self.read_responses, daemon=True).start()
-            info = self.request('initialize', {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'stylometric-cli', 'version': '1'}}, timeout=30)
-            if info.get('serverInfo', {}).get('name') != 'stylometric-mcp':
-                raise RuntimeError('Unexpected MCP server identity')
-            self.send({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
-            catalogue = self.request('tools/list', {}, timeout=30)
-            self.tools = {tool['name']: tool for tool in catalogue['tools']}
+            self.greet(30)
             status('MCP server ready; tools discovered.')
             return self
         except BaseException:
             self.close()
             raise
+
+    def greet(self, timeout):
+        """Check that this is the right server and list its tools, within `timeout` seconds."""
+        deadline = time.monotonic() + timeout
+        info = self.request('initialize', {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'stylometric-cli', 'version': '1'}}, timeout=timeout)
+        if info.get('serverInfo', {}).get('name') != 'stylometric-mcp':
+            raise RuntimeError('Unexpected MCP server identity')
+        self.send({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
+        catalogue = self.request('tools/list', {}, timeout=deadline - time.monotonic())
+        self.tools = {tool['name']: tool for tool in catalogue['tools']}
+
+    def join(self):
+        """Use the running server if it answers in time; otherwise say why not."""
+        try:
+            address = urlsplit(self.url)
+            if address.scheme != 'http' or not address.hostname:
+                raise ValueError('its address must start with http://')
+            self.address = (address.hostname, address.port or 80, address.path or '/')
+            self.greet(SERVICE_TIMEOUT)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            self.disconnect()
+            self.address = None
+            self.responses = queue.Queue()  # A late answer goes to the old one.
+            reason = f'no answer within {SERVICE_TIMEOUT} seconds' if isinstance(exc, TimeoutError) else exc
+            status(f'Cannot use the MCP service at {self.url}: {reason}')
+            return False
+        except BaseException:
+            self.disconnect()
+            raise
+        status(f'Using the MCP service at {self.url}')
+        return True
+
+    def exchange(self, message, responses):
+        """Post one message to the running server and queue what it answers."""
+        host, port, path = self.address
+        connection = http.client.HTTPConnection(host, port, timeout=self.timeout)
+        waiting = 'id' in message
+        try:
+            connection.connect()
+            if waiting:
+                self.socket = connection.sock
+            body = json.dumps(message, ensure_ascii=False).encode('utf-8')
+            connection.request('POST', path, body, {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'})
+            answer = connection.getresponse()
+            if answer.headers.get_content_type() == 'text/event-stream':
+                parts = (line[6:] for line in answer if line.startswith(b'data: '))
+            else:
+                parts = filter(None, [answer.read()])
+            for part in parts:
+                reply = json.loads(part)
+                if answer.status >= 400:
+                    raise RuntimeError(reply['error']['message'])
+                waiting = waiting and reply.get('id') != message['id']
+                responses.put(reply)
+            if waiting:
+                raise EOFError(f'the MCP service ended the connection without an answer (HTTP {answer.status})')
+        except Exception as exc:
+            if waiting:
+                responses.put(ValueError('the program at this address is not an MCP server') if isinstance(exc, json.JSONDecodeError) else exc)
+        finally:
+            connection.close()
+
+    def disconnect(self):
+        """End the request in progress, which makes the running server stop working on it."""
+        connection, self.socket = self.socket, None
+        if connection is not None:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # Closed already.
+        return connection is not None
 
     def read_responses(self):
         try:
@@ -112,6 +209,9 @@ class MCPClient:
             self.responses.put(EOFError('MCP server closed its output'))
 
     def send(self, message):
+        if self.address is not None:
+            threading.Thread(target=self.exchange, args=(message, self.responses), daemon=True).start()
+            return
         self.process.stdin.write(json.dumps(message, ensure_ascii=False) + '\n')
         self.process.stdin.flush()
 
@@ -134,8 +234,11 @@ class MCPClient:
                 raise RuntimeError(str(response))
             if response.get('id') != request_id:
                 if 'id' not in response and 'method' in response:
+                    if response['method'] == 'notifications/progress':
+                        status(f"{response['params'].get('message', 'Working')}...")
                     continue
                 raise RuntimeError('Unexpected MCP response ID')
+            self.socket = None
             if 'error' in response:
                 raise RuntimeError(response['error'].get('message', 'JSON-RPC error'))
             return response['result']
@@ -145,7 +248,11 @@ class MCPClient:
             raise RuntimeError(f'MCP tool unavailable: {name}')
         status(f'Calling {name}...')
         started = time.monotonic()
-        result = self.request('tools/call', {'name': name, 'arguments': arguments})
+        params = {'name': name, 'arguments': arguments}
+        if self.address is not None:
+            # A private server reports to this terminal by itself.
+            params['_meta'] = {'progressToken': name}
+        result = self.request('tools/call', params)
         if result.get('isError'):
             raise RuntimeError(result.get('content', [{}])[0].get('text', 'MCP tool failed'))
         status(f'{name} completed in {time.monotonic() - started:.2f}s')
@@ -154,6 +261,8 @@ class MCPClient:
         return json.loads(result['content'][0]['text'])
 
     def close(self):
+        if self.disconnect():
+            status('Disconnected; the MCP service stops this run within a minute.')
         if self.process is None:
             return
         # Repeated interrupts must not prevent reaping the private child.
@@ -343,7 +452,8 @@ def run_apply(argv):
             roster_path.write_text(json.dumps(entries), encoding='utf-8')
             config['roster_file'] = str(roster_path)
         runtime_config.write_text(json.dumps(config), encoding='utf-8')
-        with MCPClient(runtime_config) as client:
+        special = '--roster' if args.roster is not None else '--max-prompt-tokens' if args.max_prompt_tokens is not None else '--debug' if args.debug else None
+        with MCPClient(runtime_config, url=running_server(config_path, special)) as client:
             if not args.no_humanizer_guidelines:
                 raw, _ = reference.load_general_guidelines()
                 if raw:

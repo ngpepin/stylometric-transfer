@@ -129,7 +129,7 @@ class TestV21XRegression(unittest.TestCase):
     def test_rpc_ignores_notifications(self):
         client = mcp.MCPClient(None)
         client.send = Mock()
-        client.responses.put({"method": "notifications/progress"})
+        client.responses.put({"method": "notifications/progress", "params": {}})
         client.responses.put({"id": 1, "result": {"ok": True}})
         self.assertEqual(client.request("ping", {}), {"ok": True})
 
@@ -152,6 +152,137 @@ class TestV21XRegression(unittest.TestCase):
         self.assertEqual(handlers, {sig: signal.getsignal(sig) for sig in handlers})
         client.close()
 
+
+    def service(self, answer):
+        """Start a stand-in for the installed service; `answer` writes the reply to a tool call."""
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append(message)
+                results = {"initialize": {"serverInfo": {"name": "stylometric-mcp"}}, "tools/list": {"tools": [{"name": "apply"}]}}
+                if message["method"] == "tools/call":
+                    return answer(self, message)
+                result = results.get(message["method"])
+                body = b"" if result is None else json.dumps({"id": message["id"], "result": result}).encode()
+                self.send_response(200 if body else 202)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/mcp", seen
+
+    @staticmethod
+    def stream(handler, *messages):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.end_headers()
+        for message in messages:
+            data = message if isinstance(message, str) else "event: message\ndata: " + json.dumps(message)
+            handler.wfile.write(data.encode() + b"\n\n")
+            handler.wfile.flush()
+
+    def test_running_service_is_used_and_reports_progress(self):
+        def answer(handler, message):
+            token = message["params"]["_meta"]["progressToken"]
+            self.stream(
+                handler, ": still working",
+                {"method": "notifications/progress", "params": {"progressToken": token, "message": "Rewriting chunk 1 of 1"}},
+                {"id": message["id"], "result": {"structuredContent": {"final_markdown": "Done — “fine”."}}},
+            )
+
+        url, seen = self.service(answer)
+        with patch.object(mcp.subprocess, "Popen") as private, patch.object(mcp, "status") as status:
+            with mcp.MCPClient(None, url=url) as client:
+                for _ in range(2):  # Nothing of the first call is left over for the second.
+                    self.assertEqual(client.call("apply", {"markdown": "é"}), {"final_markdown": "Done — “fine”."})
+        private.assert_not_called()
+        said = [call.args[0] for call in status.call_args_list]
+        self.assertIn("Rewriting chunk 1 of 1...", said)
+        self.assertFalse(any("Disconnected" in line for line in said), said)
+        self.assertEqual([message["method"] for message in seen if "id" in message], ["initialize", "tools/list", "tools/call", "tools/call"])
+
+    def test_private_server_replaces_a_service_that_cannot_be_used(self):
+        silent = mcp.socket.create_server(("127.0.0.1", 0))  # Accepts connections, but never answers.
+        self.addCleanup(silent.close)
+        unused = mcp.socket.create_server(("127.0.0.1", 0))
+        absent = unused.getsockname()[1]
+        unused.close()
+
+        class Other(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"<html>")
+
+            def log_message(self, *_):
+                pass
+
+        other = ThreadingHTTPServer(("127.0.0.1", 0), Other)
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        for url, reason in [
+            (f"http://127.0.0.1:{absent}/mcp", "refused"),
+            (f"http://127.0.0.1:{silent.getsockname()[1]}/mcp", "no answer within 0.5 seconds"),
+            (f"http://127.0.0.1:{other.server_port}/mcp", "not an MCP server"),
+            ("https://127.0.0.1/mcp", "must start with http://"),
+        ]:
+            with self.subTest(reason=reason), patch.object(mcp, "SERVICE_TIMEOUT", 0.5), patch.object(mcp, "status") as status:
+                client = mcp.MCPClient(None, url=url)
+                started = time.monotonic()
+                self.assertFalse(client.join())
+                self.assertLess(time.monotonic() - started, 3)
+                self.assertIsNone(client.address)
+                self.assertTrue(client.responses.empty())
+                self.assertIn(reason, status.call_args.args[0])
+
+    def test_failed_call_to_the_service_is_not_repeated(self):
+        url, seen = self.service(lambda handler, message: self.stream(handler, ": still working"))
+        with patch.object(mcp, "status"), patch.object(mcp.subprocess, "Popen") as private:
+            with self.assertRaisesRegex(RuntimeError, "without an answer"), mcp.MCPClient(None, url=url) as client:
+                client.call("apply", {})
+        private.assert_not_called()
+        self.assertEqual(sum(message["method"] == "tools/call" for message in seen), 1)
+
+    def test_interrupt_ends_the_connection_to_the_service(self):
+        gone = threading.Event()
+
+        def answer(handler, message):
+            self.stream(handler, ": still working")
+            if handler.connection.recv(1) == b"":
+                gone.set()
+
+        url, _ = self.service(answer)
+        with patch.object(mcp, "status") as status, self.assertRaises(TimeoutError):
+            with mcp.MCPClient(None, url=url) as client:
+                client.timeout = 0.5
+                client.call("apply", {})
+        self.assertTrue(gone.wait(5))
+        self.assertIn("Disconnected", status.call_args.args[0])
+
+    def test_only_runs_with_the_usual_settings_use_the_service(self):
+        usual = mcp.ROOT / mcp.LLM_CONFIG_FILENAME
+        with patch.object(mcp, "status"):
+            with patch.dict(os.environ, {"STYLO_MCP_URL": "http://127.0.0.1:1/mcp"}):
+                self.assertEqual(mcp.running_server(usual), "http://127.0.0.1:1/mcp")
+                self.assertIsNone(mcp.running_server(usual, "--roster"))
+                self.assertIsNone(mcp.running_server(Path("/elsewhere/config.llm.json")))
+            for unset in ({"STYLO_MCP_URL": ""}, {}):
+                with patch.dict(os.environ, unset):
+                    if not unset:
+                        os.environ.pop("STYLO_MCP_URL", None)
+                    self.assertIsNone(mcp.running_server(usual))
 
     def test_provenance_excludes_connection_secrets(self):
         cfg = af.LLMConfig("secret-key", "private-endpoint", "roster-model", 12000, 0.4, 120, {"Authorization": "secret-header"}, 48000, 2, 1.0, 5.0)

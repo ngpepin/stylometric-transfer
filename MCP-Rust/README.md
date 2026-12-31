@@ -146,7 +146,8 @@ Measured on one laptop: no process at rest, about 8 MB of memory after the start
 
 The first two were tested with real requests. For the others, only the command's options
 were checked. A rewrite can take minutes, so raise the client's time limit for a tool
-call if it has one.
+call if it has one. The [shell wrapper](../README.md#mcp-backed-shell-wrappers) for
+rewriting uses the service when `STYLO_MCP_URL` holds its address.
 
 `./install-service.sh --status` shows the state without starting the server, and
 `--uninstall` removes the service but keeps stored fingerprints. Logs:
