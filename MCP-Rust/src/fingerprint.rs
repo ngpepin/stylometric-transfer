@@ -4,9 +4,11 @@
 //! Python tree. Prompts come from the embedded `resources/prompts.json`.
 
 use crate::filters::{self, QuoteMode};
-use crate::llm::{chat_completions_budgeted, parse_json_lenient, LlmConfig, Message, RetryBudget};
+use crate::control::RunControl;
+use crate::llm::{chat_json, LlmConfig, Message, RetryBudget};
 use crate::measurements::compute_measurements;
 use crate::resources;
+use crate::style_profile;
 use crate::text;
 use serde_json::{json, Value};
 
@@ -22,6 +24,8 @@ pub struct FingerprintOptions {
     /// Fall back to a deterministic scaffold when the LLM fails or returns
     /// unusable JSON. Defaults to `false` so failures surface to the caller.
     pub allow_scaffold: bool,
+    /// Cancellation and progress reporting for the caller.
+    pub control: RunControl,
 }
 
 impl Default for FingerprintOptions {
@@ -32,6 +36,7 @@ impl Default for FingerprintOptions {
             fiction: None,
             excerpt_words: 1200,
             allow_scaffold: false,
+            control: RunControl::default(),
         }
     }
 }
@@ -98,8 +103,8 @@ fn is_fiction(corpus: &str, forced: Option<bool>) -> bool {
     filters::detect_fiction(corpus, span, ratio, para_ratio, force_ratio)
 }
 
-/// Compute the corpus-level measurement bundle (author voice only).
-pub fn corpus_measurements(documents: &[Document], fiction: bool) -> Value {
+/// Join the documents and keep only the author's own prose.
+fn corpus_voice(documents: &[Document], fiction: bool) -> String {
     let mut joined = String::new();
     for doc in documents {
         joined.push_str(&doc.text);
@@ -111,7 +116,12 @@ pub fn corpus_measurements(documents: &[Document], fiction: bool) -> Value {
         QuoteMode::NonFiction
     };
     let (without_images, _) = filters::strip_base64_images(&joined);
-    let voice = filters::filter_author_voice(&without_images, mode);
+    filters::filter_author_voice(&without_images, mode)
+}
+
+/// Compute the corpus-level measurement bundle (author voice only).
+pub fn corpus_measurements(documents: &[Document], fiction: bool) -> Value {
+    let voice = corpus_voice(documents, fiction);
     // Store rolling-window statistics alongside the corpus-wide measurements.
     let mut measurements = compute_measurements(&voice);
     measurements["humanization_baseline"] =
@@ -165,7 +175,6 @@ fn scaffold_fingerprint(
     documents: &[Document],
     measurements: &Value,
 ) -> Value {
-    let words: usize = documents.iter().map(|d| text::word_count(&d.text)).sum();
     json!({
            "schema_version": "1.0.0",
            "profile_id": options.profile_id,
@@ -177,11 +186,8 @@ fn scaffold_fingerprint(
                "corpus": {
                    "document_count": documents.len(),
     "sampling": {"method": "full author-voice corpus measurements"},
-                   "size": {"words_est": words},
-                   "documents": documents
-                       .iter()
-    .map(|d| json!({"path": d.title, "title": d.title, "size": {"words_est": text::word_count(&d.text)}}))
-                       .collect::<Vec<_>>()
+                   "size": {"words_est": corpus_words(documents)},
+                   "documents": document_records(documents)
                }
            },
            "measurements": measurements,
@@ -211,6 +217,38 @@ pub fn build_fingerprint(
     options: &FingerprintOptions,
     config: &LlmConfig,
 ) -> Result<Value, String> {
+    let mut fingerprint = synthesize_fingerprint(documents, options, config)?;
+    let corpus: Vec<&str> = documents.iter().map(|d| d.text.as_str()).collect();
+    let fiction = is_fiction(&corpus.join("\n\n"), options.fiction);
+    // Added after synthesis: the model does not need the profile, and its size would cost tokens.
+    if let Some(note) = style_profile::add_to(&mut fingerprint, &corpus_voice(documents, fiction)) {
+        eprintln!("note: {note}");
+    }
+    style_profile::reconcile_targets(&mut fingerprint);
+    Ok(fingerprint)
+}
+
+/// Add or update the author profile of an existing fingerprint, without a model.
+pub fn refresh_profile(fingerprint: &mut Value, documents: &[Document], fiction: Option<bool>) -> Result<Value, String> {
+    if !fingerprint["measurements"].is_object() {
+        return Err("the fingerprint has no measurements".into());
+    }
+    let corpus: Vec<&str> = documents.iter().map(|d| d.text.as_str()).collect();
+    let voice = corpus_voice(documents, is_fiction(&corpus.join("\n\n"), fiction));
+    let note = style_profile::add_to(fingerprint, &voice);
+    let segments = &fingerprint["measurements"]["style_profile"]["segments"];
+    if segments.is_null() {
+        return Err(note.unwrap_or_default());
+    }
+    Ok(json!({"segments": segments, "note": note, "edited_targets": style_profile::edited_targets(fingerprint)}))
+}
+
+/// Measure the corpus and let the model write the style sections.
+fn synthesize_fingerprint(
+    documents: &[Document],
+    options: &FingerprintOptions,
+    config: &LlmConfig,
+) -> Result<Value, String> {
     if documents.is_empty() {
         return Err("no documents supplied".to_string());
     }
@@ -221,8 +259,17 @@ pub fn build_fingerprint(
         .join("\n\n");
     let fiction = is_fiction(&corpus, options.fiction);
     let mut measurements = corpus_measurements(documents, fiction);
-    let mut retry_budget = RetryBudget::new(config.max_retries);
+    if measurements["totals"]["total_words_est"].as_u64() == Some(0) {
+        // A profile of nothing would match every text.
+        return Err("the corpus contains no author-voice prose after code, quotations, citations and references are excluded".to_string());
+    }
+    if !options.allow_scaffold {
+        config.require_ready()?;
+    }
+    let mut retry_budget = RetryBudget::controlled(config.max_retries, options.control.clone());
+    options.control.report(0, 1, "Validating vocabulary and phrases");
     if let Err(error) = rank_lexical_candidates(&mut measurements, config, &mut retry_budget) {
+        options.control.check()?;
         if !options.allow_scaffold {
             return Err(error);
         }
@@ -248,51 +295,91 @@ pub fn build_fingerprint(
     let completion =
         match synthesize_batches_budgeted(options, documents, &measurements, &parts, fiction, config, &mut retry_budget) {
             Ok(completion) => completion,
-            Err(error) if options.allow_scaffold => {
+            Err(error) if options.allow_scaffold && !options.control.is_cancelled() => {
                 eprintln!("warning: LLM call failed ({error}); using deterministic scaffold");
                 return Ok(scaffold_fingerprint(options, documents, &measurements));
             }
             Err(error) => return Err(error),
         };
+    // Valid JSON is not enough: without any style section there is no style model.
+    if !["targets", "lexicon", "templates", "derived_instructions"]
+        .iter()
+        .any(|section| completion[*section].is_object())
     {
-        match Some(completion) {
-            Some(mut value) if value.is_object() => {
-                if let Some(map) = value.as_object_mut() {
-                    let controls = map.entry("controls").or_insert_with(|| json!({}));
-                    if !controls.is_object() {
-                        *controls = json!({});
-                    }
-                    controls["do_not_imitate_living_author"] = json!(true);
-                    controls["copyright_sensitive"] = json!(true);
-                    // Local measurements take precedence over any statistics generated by the model.
-                    map.insert("measurements".to_string(), measurements.clone());
-                    map.entry("schema_version")
-                        .or_insert_with(|| json!("1.0.0"));
-                    map.entry("profile_id")
-                        .or_insert_with(|| json!(options.profile_id));
-                    let metadata = map.entry("metadata").or_insert_with(|| json!({}));
-                    if let Some(meta) = metadata.as_object_mut() {
-                        meta.entry("author_name")
-                            .or_insert_with(|| json!(options.author_name));
-                        meta.entry("extraction").or_insert_with(
-                            || json!({"tunables_snapshot": resources::tunables().clone()}),
-                        );
-                    }
-                }
-                Ok(value)
-            }
-            _ if options.allow_scaffold => {
-                eprintln!(
-                    "warning: LLM returned unusable fingerprint JSON; using deterministic scaffold"
-                );
-                Ok(scaffold_fingerprint(options, documents, &measurements))
-            }
-            _ => Err(
-                "LLM returned output that could not be parsed as a fingerprint JSON object"
-                    .to_string(),
-            ),
+        let error = "the model's JSON answer contains none of the fingerprint's style sections";
+        if !options.allow_scaffold {
+            return Err(error.to_string());
+        }
+        eprintln!("warning: {error}; using deterministic scaffold");
+        return Ok(scaffold_fingerprint(options, documents, &measurements));
+    }
+    Ok(finalize_fingerprint(completion, options, documents, &measurements, config))
+}
+
+/// Complete a synthesized fingerprint with facts the server knows for certain.
+///
+/// Models omit or misshape bookkeeping fields. Provenance, corpus statistics,
+/// measurements and safeguards therefore never depend on model output.
+fn finalize_fingerprint(
+    mut value: Value,
+    options: &FingerprintOptions,
+    documents: &[Document],
+    measurements: &Value,
+    config: &LlmConfig,
+) -> Value {
+    fn object<'a>(parent: &'a mut Value, key: &str) -> &'a mut Value {
+        let child = &mut parent[key];
+        if !child.is_object() {
+            *child = json!({});
+        }
+        child
+    }
+    fn default(parent: &mut Value, key: &str, fallback: Value, valid: fn(&Value) -> bool) {
+        if !valid(&parent[key]) {
+            parent[key] = fallback;
         }
     }
+    let nonempty = |value: &Value| value.as_str().is_some_and(|text| !text.trim().is_empty());
+
+    let controls = object(&mut value, "controls");
+    controls["do_not_imitate_living_author"] = json!(true);
+    controls["copyright_sensitive"] = json!(true);
+    // Local measurements take precedence over any statistics generated by the model.
+    value["measurements"] = measurements.clone();
+    default(&mut value, "schema_version", json!("1.0.0"), nonempty);
+    default(&mut value, "profile_id", json!(options.profile_id), nonempty);
+
+    let metadata = object(&mut value, "metadata");
+    default(metadata, "author_name", json!(options.author_name), nonempty);
+    let author = object(metadata, "author");
+    default(author, "name", json!(options.author_name), nonempty);
+    default(author, "is_self", json!(false), Value::is_boolean);
+
+    let extraction = object(metadata, "extraction");
+    extraction["model"] = json!(config.model);
+    extraction["date"] = json!(chrono::Utc::now().to_rfc3339());
+    extraction["tunables_snapshot"] = resources::tunables().clone();
+    default(extraction, "methods", json!(["hybrid"]), Value::is_array);
+    default(extraction, "confidence", json!("medium"), nonempty);
+
+    let corpus = object(metadata, "corpus");
+    corpus["document_count"] = json!(documents.len());
+    corpus["documents"] = document_records(documents);
+    corpus["size"] = json!({"words_est": corpus_words(documents)});
+    default(corpus, "sampling", json!({"method": "evenly spaced author-voice excerpts"}), Value::is_object);
+    value
+}
+
+fn corpus_words(documents: &[Document]) -> usize {
+    documents.iter().map(|d| text::word_count(&d.text)).sum()
+}
+
+/// Per-document corpus metadata in the shape the fingerprint schema requires.
+fn document_records(documents: &[Document]) -> Value {
+    documents
+        .iter()
+        .map(|d| json!({"path": d.title, "title": d.title, "size": {"words_est": text::word_count(&d.text)}}))
+        .collect()
 }
 
 /// Partition excerpts by estimated full prompt size, then merge partial profiles.
@@ -330,45 +417,60 @@ fn synthesize_batches_budgeted(
     // Reserve space for the fixed prompt before allocating tokens to excerpts.
     let mut batches = Vec::new();
     let mut current = String::new();
+    // Same estimate as `text::estimate_tokens`, from a running character count:
+    // re-measuring the growing batch for every word would be quadratic.
+    let fits = |chars: usize| base_tokens + chars.div_ceil(4).max(1) + 2 <= budget;
+    let mut chars = 0usize;
     for part in parts {
-        for word in part.split_whitespace() {
-            let next = if current.is_empty() {
-                word.to_string()
-            } else {
-                format!("{current} {word}")
-            };
-            if base_tokens + text::estimate_tokens(&next) + 2 > budget {
-                if current.is_empty() {
+        // Keep each title on its own line above the excerpt it introduces.
+        for line in part.lines() {
+            for (position, word) in line.split_whitespace().enumerate() {
+                let separator = match (current.is_empty(), position) {
+                    (true, _) => "",
+                    (false, 0) if !current.ends_with('\n') => "\n",
+                    (false, 0) => "",
+                    (false, _) => " ",
+                };
+                let length = word.chars().count();
+                if !fits(chars + separator.len() + length) && !current.is_empty() {
+                    batches.push(std::mem::take(&mut current).trim_end().to_string());
+                    chars = 0;
+                } else {
+                    current.push_str(separator);
+                    chars += separator.len();
+                }
+                if !fits(chars + length) {
                     return Err("A fingerprint excerpt token exceeds the prompt budget".into());
                 }
-                batches.push(std::mem::take(&mut current));
-                current = word.to_string();
-                if base_tokens + text::estimate_tokens(&current) + 2 > budget {
-                    return Err("A fingerprint excerpt token exceeds the prompt budget".into());
-                }
-            } else {
-                current = next;
+                current.push_str(word);
+                chars += length;
             }
         }
-        current.push_str("\n\n");
+        if !current.is_empty() {
+            current.push_str("\n\n");
+            chars += 2;
+        }
     }
     if !current.trim().is_empty() || batches.is_empty() {
         batches.push(current.trim_end().to_string());
     }
-    let mut request = |messages: &[Message]| -> Result<Value, String> {
+    let control = options.control.clone();
+    let total = batches.len() * 2;
+    let mut done = 0usize;
+    let mut request = |messages: &[Message], step: &str| -> Result<Value, String> {
+        control.check()?;
+        done += 1;
+        control.report(done as u64, total as u64, step);
         if message_tokens(messages) > budget {
             return Err("Fingerprint synthesis or merge exceeds max_prompt_tokens".into());
         }
-        let completion = chat_completions_budgeted(config, messages, None, retry_budget)
-            .map_err(|e| format!("fingerprint synthesis or merge: {e}"))?;
-        parse_json_lenient(&completion.content)
-            .filter(Value::is_object)
-            .ok_or_else(|| "LLM returned invalid fingerprint JSON object".into())
+        chat_json(config, messages, retry_budget)
+            .map_err(|e| format!("fingerprint synthesis or merge: {e}"))
     };
     // Merge partial profiles in corpus order, using one authoritative measurement bundle.
-    let mut merged = request(&prompt(&batches[0]))?;
+    let mut merged = request(&prompt(&batches[0]), "Synthesizing the fingerprint")?;
     for batch in batches.iter().skip(1) {
-        let mut next = request(&prompt(batch))?;
+        let mut next = request(&prompt(batch), "Synthesizing a partial fingerprint")?;
         merged.as_object_mut().ok_or("invalid merged fingerprint object")?.remove("measurements");
         next.as_object_mut().ok_or("invalid partial fingerprint object")?.remove("measurements");
         let mut user = resources::prompt_group("merge")
@@ -389,7 +491,7 @@ fn synthesize_batches_budgeted(
             ),
             Message::user(user.to_string()),
         ];
-        merged = request(&messages)?;
+        merged = request(&messages, "Merging partial fingerprints")?;
     }
     Ok(merged)
 }
@@ -420,9 +522,8 @@ fn rank_lexical_candidates(measurements: &mut Value, config: &LlmConfig, retry_b
     if message_tokens(&messages) > config.max_prompt_tokens as usize {
         return Err("Lexical validation exceeds prompt budget".into());
     }
-    let response = chat_completions_budgeted(config, &messages, None, retry_budget)
+    let result = chat_json(config, &messages, retry_budget)
         .map_err(|e| format!("lexical validation: {e}"))?;
-    let result = parse_json_lenient(&response.content).ok_or("Invalid lexical validation JSON")?;
     if let Some(ranked) = result["ranked_rare_words"].as_array() {
         if let Some(items) = measurements["lexical_signals"]["rare_words"].as_array_mut() {
             let mut ordered = Vec::new();
@@ -469,4 +570,46 @@ fn message_tokens(messages: &[Message]) -> usize {
     messages.iter().fold(2usize, |total, message| {
         total.saturating_add(text::estimate_tokens(&message.content)).saturating_add(4)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corpus_without_prose_is_rejected_before_any_request() {
+        let documents = [Document {
+            title: "code".into(),
+            text: "```\nlet x = 1;\n```\n\n> A quotation by somebody else.".into(),
+        }];
+        let options = FingerprintOptions { fiction: Some(false), ..Default::default() };
+        let error = build_fingerprint(&documents, &options, &LlmConfig::default()).unwrap_err();
+        assert!(error.contains("no author-voice prose"), "{error}");
+    }
+
+    #[test]
+    fn misshapen_model_metadata_is_replaced_by_known_facts() {
+        let documents = [
+            Document { title: "one".into(), text: "Three plain words.".into() },
+            Document { title: "two".into(), text: "Two words.".into() },
+        ];
+        let measurements = corpus_measurements(&documents, false);
+        let options = FingerprintOptions { author_name: "Author".into(), ..Default::default() };
+        let config = LlmConfig { model: "mock".into(), ..Default::default() };
+        for metadata in [json!(null), json!("text"), json!({"corpus": [], "extraction": {"date": "never", "methods": "x"}, "author": {"is_self": "no"}})] {
+            let draft = json!({"metadata": metadata, "controls": [], "schema_version": null});
+            let value = finalize_fingerprint(draft, &options, &documents, &measurements, &config);
+            let metadata = &value["metadata"];
+            assert_eq!(metadata["corpus"]["document_count"], 2);
+            assert_eq!(metadata["corpus"]["size"]["words_est"], 5);
+            assert_eq!(metadata["corpus"]["documents"][1]["path"], "two");
+            assert_eq!(metadata["author"], json!({"name": "Author", "is_self": false}));
+            assert_eq!(metadata["extraction"]["model"], "mock");
+            assert!(metadata["extraction"]["methods"].is_array());
+            assert!(metadata["extraction"]["tunables_snapshot"].is_object());
+            assert_eq!(value["controls"]["do_not_imitate_living_author"], true);
+            let errors = crate::validate::validate(&value);
+            assert!(!errors.iter().any(|error| error.contains("metadata")), "{errors:?}");
+        }
+    }
 }

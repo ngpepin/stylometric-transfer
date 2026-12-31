@@ -10,6 +10,7 @@ BIN="${TARGET_DIR}/release/stylometric-mcp"
 STAMP="${TARGET_DIR}/.build-stamp"
 FORCE=0
 QUIET=0
+STATIC=0
 
 usage() {
 cat <<EOF
@@ -17,6 +18,7 @@ Usage: $(basename "$0") [options]
 Build or update the Rust MCP executable without starting a server.
  -f, --force force recompilation of stylometric-mcp (retain dependency cache)
  -q, --quiet only print warnings and errors
+ --static link the C library in, so the executable runs on its own (Linux, glibc)
  --offline force offline Cargo build
  --online allow network access
  --check check build prerequisites without building
@@ -34,6 +36,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     -f|--force) FORCE=1 ;;
        -q|--quiet) QUIET=1 ;;
+    --static) STATIC=1 ;;
     --offline) CARGO_MODE="offline" ;;
     --online) CARGO_MODE="online" ;;
     --check|--dry-run) CHECK_ONLY=1 ;;
@@ -64,7 +67,8 @@ command -v cargo >/dev/null 2>&1 || die "cargo not found in PATH"
 compute_source_hash() {
   {
     printf 'schema=1\n'
-    cat Cargo.toml
+    if [ "${STATIC}" = 1 ]; then printf 'static\n'; fi
+    cat Cargo.toml build.rs
     if [ -f Cargo.lock ]; then cat Cargo.lock; fi
     for f in src/*.rs; do printf '== %s\n' "${f}"; cat "${f}"; done
     for f in resources/*; do printf '== %s\n' "${f}"; cat "${f}"; done
@@ -72,6 +76,22 @@ compute_source_hash() {
 }
 
 # --- 1. build when needed ----------------------------------------------------
+build() {
+  if [ "${STATIC}" = 0 ]; then
+    cargo build --release --locked "$@"
+    return
+  fi
+  # An explicit --target keeps the static flag away from procedural macros, which
+  # cannot be linked that way.
+  local host
+  host="$(rustc -vV | sed -n 's/^host: //p')"
+  # A file made to be copied elsewhere should not name the builder's home folder.
+  RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static --remap-path-prefix=${HOME}=/build" \
+    cargo build --release --locked --target "${host}" "$@" || return 1
+  mkdir -p "$(dirname "${BIN}")"
+  install -m 755 "${TARGET_DIR}/${host}/release/stylometric-mcp" "${BIN}"
+}
+
 HASH="$(compute_source_hash)"
 REASON=""
 if [ "${FORCE}" = 1 ]; then
@@ -91,14 +111,14 @@ if [ -n "${REASON}" ]; then
   log "Building (${REASON})..."
   BUILD_OK=0
   case "${CARGO_MODE}" in
-    offline) cargo build --release --locked --offline && BUILD_OK=1 ;;
-    online)  cargo build --release --locked && BUILD_OK=1 ;;
+    offline) build --offline && BUILD_OK=1 ;;
+    online)  build && BUILD_OK=1 ;;
     auto)
-      if cargo build --release --locked --offline; then
+      if build --offline; then
         BUILD_OK=1
       else
         log "Offline build failed; retrying with network access..."
-        cargo build --release --locked && BUILD_OK=1
+        build && BUILD_OK=1
       fi
       ;;
   esac

@@ -51,6 +51,8 @@ import atexit
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+import claude_code_llm
+import style_profile
 from utils import (
     approx_rate_per_1000_words,
     clamp01,
@@ -61,7 +63,13 @@ from utils import (
     split_sentences as utils_split_sentences,
     words,
 )
-from common import resolve_path_prefer_cwd, resolve_required_path
+from common import (
+    LLM_CONFIG_FILENAME,
+    SettingsError,
+    read_llm_settings,
+    resolve_llm_config_path,
+    resolve_path_prefer_cwd,
+)
 
 import requests
 
@@ -1663,8 +1671,8 @@ def iter_corpus_texts(root: Path, max_files: int, max_bytes_per_file: int) -> Li
     """
     items: List[Tuple[str, str]] = []
     count = 0
-    # Walk the extracted tree and collect readable text-like files.
-    for p in root.rglob("*"):
+    # Collect readable text-like files in name order, so that every machine gives the same result.
+    for p in sorted(root.rglob("*")):
         if p.is_dir():
             continue
         if count >= max_files:
@@ -2392,6 +2400,43 @@ def _quantile(sorted_vals: List[float], q: float) -> float:
     return float(sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac)
 
 
+# Function: Add how the author's measurements vary and compare with other writers.
+def add_style_profile(fingerprint: Dict[str, Any], texts: List[str]) -> Dict[str, Any] | None:
+    profile = style_profile.build_profile("\n\n".join(texts), lambda text: compute_measurements([text]))
+    if profile is None:
+        fingerprint["measurements"].pop("style_profile", None)
+        print("Warning: the corpus is too small for an author profile (about 1,000 words are needed); "
+              "the original scoring will be used.", file=sys.stderr)
+        return None
+    if profile["segments"] < 10:
+        print(f"Note: the author profile rests on {profile['segments']} segments of 500 words. "
+              "10,000 words or more give a clearer picture.", file=sys.stderr)
+    fingerprint["measurements"]["style_profile"] = profile
+    return profile
+
+
+# Function: Add or update the author profile of an existing fingerprint.
+def refresh_style_profile(path: Path, texts: List[str]) -> int:
+    fingerprint = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(fingerprint, dict) or not isinstance(fingerprint.get("measurements"), dict):
+        print(f"Not a fingerprint with measurements: {path}", file=sys.stderr)
+        return 2
+    profile = add_style_profile(fingerprint, texts)
+    if profile is None:
+        return 3
+    path.write_text(json.dumps(fingerprint, ensure_ascii=False, indent=2), encoding="utf-8")
+    close_console_table()
+    print()
+    print_console_header("Result")
+    print_console_kv_table([["Fingerprint", path], ["Profile segments", profile["segments"]]])
+    edited = style_profile.edited_targets(fingerprint, profile)
+    if edited:
+        print("These target ranges exclude the author's measured average. Rewrites are scored against the ranges:")
+        for name in edited:
+            print(f"  targets.{name}")
+    return 0
+
+
 # Function: Compute rolling humanization baselines from a corpus.
 def compute_humanization_baseline(
     texts: List[str],
@@ -2709,11 +2754,24 @@ class LLMConfig:
     backoff_max_seconds: float = 20.0
     think: Optional[bool] = None
     reasoning_effort: Optional[str] = None
+    provider: str = claude_code_llm.OPENAI_COMPATIBLE
+    claude_command: str = ""
+
+    def __post_init__(self) -> None:
+        self.base_url = self.base_url.rstrip("/")
+        claude_code_llm.validate_settings(self)
+
+# Function: Record the author's name, which the model may have left out.
+def ensure_author(metadata: Dict[str, Any], given_name: Optional[str], fallback: str) -> None:
+    author = metadata.setdefault("author", {"is_self": True})
+    if isinstance(author, dict) and (given_name or not author.get("name")):
+        author["name"] = given_name or fallback
+
 
 # Function: Load config.
 def load_config(path: Path) -> LLMConfig:
     # Load API configuration and apply defaults.
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_llm_settings(path)
     max_tokens = int(data.get("max_tokens", 6000))
     think_value = data.get("think")
     if isinstance(think_value, str):
@@ -2723,8 +2781,7 @@ def load_config(path: Path) -> LLMConfig:
     if isinstance(effort_value, str):
         effort_value = effort_value.strip() or None
     return LLMConfig(
-        api_key=data["api_key"],
-        base_url=data["base_url"].rstrip("/"),
+        **claude_code_llm.connection_settings(data),
         model=data["model"],
         max_tokens=max_tokens,
         temperature=float(data.get("temperature", 0.2)),
@@ -2740,7 +2797,7 @@ def load_config(path: Path) -> LLMConfig:
 
 # Function: Call completions.
 def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[str, Dict[str, Any] | None]:
-    # POST to a /v1/chat/completions-compatible endpoint.
+    # POST to a /v1/chat/completions-compatible endpoint, or ask the claude command.
     url = f"{cfg.base_url}/chat/completions"
     headers = {
         "Authorization": f"Bearer {cfg.api_key}",
@@ -2762,6 +2819,11 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
     last_err: Exception | None = None
     for attempt in range(cfg.max_retries + 1):
         try:
+            if cfg.provider == claude_code_llm.CLAUDE_CODE:
+                content, usage = claude_code_llm.request(cfg, messages)
+                if attempt > 0:
+                    print(f"LLM request succeeded after {attempt} retry(ies).", file=sys.stderr)
+                return content, usage
             r = requests.post(url, headers=headers, json=payload, timeout=cfg.timeout_seconds)
             if r.status_code in (429, 500, 502, 503, 504):
                 raise RuntimeError(f"LLM call failed ({r.status_code}): {r.text[:2000]}")
@@ -2779,6 +2841,8 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
             except Exception:
                 raise RuntimeError(f"Unexpected LLM response shape: {json.dumps(data)[:2000]}")
         except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, RuntimeError) as exc:
+            if not claude_code_llm.is_retryable(exc):
+                raise
             last_err = exc
             if attempt >= cfg.max_retries:
                 break
@@ -3301,6 +3365,8 @@ def request_json_with_retries(
                 return result, usage
             last_err = RuntimeError("LLM returned empty or invalid JSON")
         except Exception as exc:
+            if not claude_code_llm.is_retryable(exc):
+                raise
             last_err = exc
         if attempt >= cfg.max_retries:
             break
@@ -3384,6 +3450,11 @@ def main() -> int:
         action="store_true",
         help="Print LICENSE.md and exit"
     )
+    ap.add_argument(
+        "--refresh-profile",
+        action="store_true",
+        help="Only add or update the author profile in the existing --out fingerprint, from this archive; no LLM call"
+    )
     ap.add_argument("--max-files", type=int, default=DEFAULT_MAX_FILES)
     ap.add_argument("--max-bytes-per-file", type=int, default=DEFAULT_MAX_BYTES_PER_FILE)
     ap.add_argument("--excerpt-char-budget", type=int, default=DEFAULT_MAX_TOTAL_CHARS_FOR_LLM)
@@ -3393,7 +3464,7 @@ def main() -> int:
         args.out = args.out.with_suffix(".json")
 
     if args.config is None:
-        args.config = resolve_required_path(args.config, "config.llm.json", __file__)
+        args.config = resolve_llm_config_path(args.config, LLM_CONFIG_FILENAME, __file__)
 
     # Function: Verbose-print when enabled.
     def vprint(msg: str) -> None:
@@ -3408,7 +3479,18 @@ def main() -> int:
     vprint(f"Using config: {args.config}")
     # print("Use --license to view license.")
 
-    cfg = load_config(args.config)
+    if args.refresh_profile and not args.out.exists():
+        print(f"Fingerprint not found: {args.out}", file=sys.stderr)
+        return 2
+    try:
+        # Refreshing the profile needs no provider, so incomplete LLM settings do not matter.
+        cfg = None if args.refresh_profile else load_config(args.config)
+    except SettingsError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f"Error: invalid config {args.config}: {exc}", file=sys.stderr)
+        return 2
     prompts = load_prompts()
     tunables_snapshot = load_tunables_snapshot()
     lexicon_hints = load_optional_lexicon_hints()
@@ -3418,7 +3500,7 @@ def main() -> int:
     local_spelling_rules = load_local_spelling_rules()
     if avoid_list:
         lexicon_hints = merge_avoid_list_into_hints(lexicon_hints, avoid_list)
-    if args.max_prompt_tokens is not None:
+    if args.max_prompt_tokens is not None and cfg is not None:
         # Allow CLI override for chunking threshold.
         cfg.max_prompt_tokens = args.max_prompt_tokens
 
@@ -3482,6 +3564,8 @@ def main() -> int:
             print("No usable corpus text after filtering.", file=sys.stderr)
             return 3
         texts = [t for _, t in filtered_files_and_texts]
+        if args.refresh_profile:
+            return refresh_style_profile(args.out, texts)
         rare_words_limit = None
         rare_words_limit_avoid = None
         if isinstance(tunables_snapshot, dict):
@@ -3716,10 +3800,9 @@ def main() -> int:
         fingerprint.setdefault("schema_version", "1.0.0")
         inferred_id = args.out.stem
         profile_id = args.profile_id or inferred_id
-        author_name = args.author_name or inferred_id
         fingerprint["profile_id"] = fingerprint.get("profile_id") or profile_id
         fingerprint.setdefault("metadata", {})
-        fingerprint["metadata"].setdefault("author", {"name": author_name, "is_self": True})
+        ensure_author(fingerprint["metadata"], args.author_name, inferred_id)
         fingerprint["metadata"].setdefault("extraction", {})
         # put model and date if missing
         fingerprint["metadata"].setdefault("extraction", {})
@@ -3766,6 +3849,10 @@ def main() -> int:
         baseline = compute_humanization_baseline(texts, baseline_conf if isinstance(baseline_conf, dict) else None)
         if isinstance(fingerprint.get("measurements"), dict):
             fingerprint["measurements"]["humanization_baseline"] = baseline
+        profile = add_style_profile(fingerprint, texts)
+        if profile is not None:
+            for name in style_profile.reconcile_targets(fingerprint, profile):
+                vprint(f"Widened targets.{name} to include the author's measured average.")
         normalize_lexicon_avoids(fingerprint, measurements, lexicon_hints, avoid_list)
         normalize_lexicon_spelling(fingerprint, local_spelling_rules, avoid_list)
         controls = fingerprint.get("controls")

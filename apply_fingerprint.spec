@@ -1,11 +1,31 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+# Read-only defaults, relative to this file. Never add a *.private.json file: it can hold keys.
+DATA = [
+    (name, ".")
+    for name in (
+        "LICENSE.md",
+        "prompts.json",
+        "general-guidelines.md",
+        "emoji-substitutions.json",
+        "config.llm.json",
+        "config.llm.roster.json",
+        "config.tunables.json",
+        "config.avoid.txt",
+        "config.common_words.txt",
+        "config.entity_blacklist.txt",
+        "config.local_spelling_rules.json",
+        "config.style_metrics.json",
+        "config.style_reference.json",
+        "config.rewrite_checks.json",
+    )
+]
 
 a = Analysis(
     ['apply_fingerprint.py'],
     pathex=[],
     binaries=[],
-    datas=[('/home/npepin/Projects/stylometric-transfer/LICENSE.md', '.')],
+    datas=DATA,
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

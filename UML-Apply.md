@@ -1,6 +1,8 @@
 
 This document contains PlantUML Class, Activity, and Sequence diagrams for the apply pipeline.
 
+The diagrams are conceptual: some method names describe a step instead of naming a function.
+
 ## Class Diagram
 
 ```plantuml
@@ -9,6 +11,8 @@ skinparam style strictuml
 skinparam classAttributeIconSize 0
 
 class LLMConfig {
+  +provider: string
+  +claude_command: string
   +api_key: string
   +base_url: string
   +model: string
@@ -19,6 +23,9 @@ class LLMConfig {
   +max_retries: int
   +backoff_base_seconds: float
   +backoff_max_seconds: float
+  +think: bool
+  +reasoning_effort: string
+  +extra_headers: object
 }
 
 class ApplyPipeline {
@@ -42,6 +49,7 @@ class ApplyPipeline {
   +build_apply_prompt()
   +chat_completions()
   +compute_style_compliance()
+  +retry_threshold()
   +evaluate_pronoun_override()
   +apply_deterministic_pronoun_repairs()
   +build_pronoun_sentence_repair_prompt()
@@ -97,6 +105,8 @@ class Tunables {
   +style_retry: object
   +section_restore: object
   +sanity_checks: object
+  +postprocess_redundancy: object
+  +perplexity_profiles: object
 }
 
 ApplyPipeline --> LLMConfig
@@ -117,7 +127,12 @@ ApplyPipeline --> Utils
 ```plantuml
 @startuml
 start
-:Load config.llm.json;
+:Load config.llm.json, overridden by config.llm.private.json;
+if (Required LLM settings filled in?) then (yes)
+else (no)
+  :Say what to fill in, exit code 2;
+  stop
+endif
 :Load prompts.json;
 :Load config.tunables.json (optional);
 :Load config.avoid.txt (optional);
@@ -125,18 +140,17 @@ start
 :Read fingerprint JSON;
 :Merge avoid list into lexicon.avoid_words;
 :Normalize rewrite_policy clauses + filter priority_order tokens;
-:Strip measurements.humanization_baseline from the fingerprint payload (controller/audit only);
+:Strip measurements.humanization_baseline and style_profile from the fingerprint payload; add short word_habits lists;
 :Read input Markdown;
 :Detect fiction vs non-fiction (can be forced by flags);
- :Compute variance-aware chunk size (optional; based on baseline);
- :Choose chunk split strategy (word/sentence/paragraph; fallback to sentence/word if oversized);
- :Enforce minimum chunks when perturbations are enabled (optional);
- :If chunk-summary chaining enabled, carry forward rolling summary (~N words);
-
 :Strip base64 images;
 :Mask HTML, math, entities, inline code;
 :If non-fiction, mask multi-word quoted passages;
 :Mask blockquotes, references, footnotes, citations;
+ :Compute variance-aware chunk size (optional; based on baseline);
+ :Choose chunk split strategy (word/sentence/paragraph; fallback to sentence/word if oversized);
+ :Enforce minimum chunks when perturbations are enabled (optional);
+ :If chunk-summary chaining enabled, carry forward rolling summary (~N words);
 stop
 ```
 ```plantuml
@@ -152,7 +166,7 @@ if (Humanizer guidelines enabled?) then (yes)
   if (No rules returned?) then (yes)
     :Fallback to regex parser;
   endif
-  :Filter rules by fingerprint + input style;
+  :Filter rules by fingerprint + input style (the author's habits win);
   :Normalize avoid-word matching to US spelling (local spelling rules);
 endif
 
@@ -160,9 +174,9 @@ endif
 :Call LLM to rewrite (retry with backoff on timeout/5xx);
 :If output is repeatedly invalid, split chunk and retry recovery (else preserve chunk verbatim);
  :Apply per-chunk controller overlay to targets (optional);
-:Apply bounded humanizer variance (optional);
+:Apply bounded humanizer variance (optional; no effect in Python at present);
 :Restore placeholders;
-:Apply mandatory output normalizations (em dashes, quotes, heading qualifiers, local spelling);
+:Apply mandatory output normalizations (em dashes unless the author uses them, quotes, heading qualifiers, local spelling);
 :If forced-person mode, evaluate pronoun override;
 :Apply deterministic sentence-level pronoun repair when high confidence;
 :If violations remain, request sentence-only LLM repair;
@@ -172,15 +186,22 @@ stop
 ```plantuml
 start
 :If preserve_proper_name_case=true, keep source proper-name casing in deterministic heading transforms;
-:Compute style compliance;
+:Compute style compliance (against the author profile when present);
+:List possible changes of meaning, sentence by sentence;
 
-if (Compliance below threshold?) then (yes)
-  :Build delta feedback;
+if (Below calibrated threshold, with something to correct?) then (yes)
+  :Build delta feedback with listed sentences and whole-number goals;
   :Retry rewrite (max N);
+  :Keep the attempt with the fewest possible changes of meaning, then the best score;
   :Restore placeholders;
 endif
 
+if (Banned words in the result?) then (yes)
+  :Send these sentences back once; keep only harmless corrections;
+endif
+:Restore kept passages;
 :Restore missing sections (fuzzy heading match);
+:Report habits of the draft that were removed;
 if (Metrics enabled?) then (yes)
   :Compute output humanization metrics;
   :Compute aggregate score (weighted);
@@ -204,17 +225,17 @@ participant "Filesystem" as FS
 participant "LLM API" as LLM
 
 User -> AF : run -f fingerprint.json -i input.md -o output.md
-AF -> FS : read config.llm.json
+AF -> FS : read config.llm.json + config.llm.private.json
 AF -> FS : read prompts.json
 AF -> FS : read config.tunables.json (optional)
 AF -> FS : read config.avoid.txt (optional)
 AF -> FS : read fingerprint.json
 AF -> AF : merge avoid list into lexicon
-AF -> AF : strip measurements.humanization_baseline from fingerprint payload
+AF -> AF : strip humanization_baseline and style_profile from fingerprint payload; add word_habits
 AF -> FS : read input.md
 AF -> AF : detect fiction vs non-fiction
-AF -> AF : compute variance-aware chunk sizing (optional)
 AF -> AF : mask non-voice blocks & placeholders
+AF -> AF : compute variance-aware chunk sizing (optional)
 AF -> AF : compute input measurements
 note right of AF : Measurements use shared utils\n(words/splits/histograms)
 AF -> AF : compute input humanization metrics (optional)
@@ -233,10 +254,13 @@ AF -> AF : restore placeholders
 AF -> AF : forced-person deterministic sentence repair (optional)
 AF -> LLM : sentence-only pronoun repair (optional)
 LLM --> AF : sentence replacements JSON
-AF -> AF : compute style compliance
+AF -> AF : compute style compliance and calibrated threshold
+AF -> AF : list possible changes of meaning
 AF -> LLM : retry with deltas (optional)
 LLM --> AF : revised JSON
-AF -> AF : restore missing sections (fuzzy match)
+AF -> LLM : sentences with banned words (optional)
+LLM --> AF : corrected sentences JSON
+AF -> AF : restore kept passages and missing sections (fuzzy match)
 AF -> AF : compute output humanization metrics + aggregate (optional)
 AF -> FS : write output.md and deviations.json
 AF --> User : done

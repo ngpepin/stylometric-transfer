@@ -1,5 +1,7 @@
 # Benchmarks - Rust vs Python
 
+These figures predate the author profile added in December 2026. They cover the original scoring, which fingerprints without a profile still use; scoring with a profile has not been benchmarked.
+
 ## Verified measurements: November 27, 2026
 
 These measurements supersede the November 9 claims. Original raw timings and the original LLM-produced fingerprint were unavailable.

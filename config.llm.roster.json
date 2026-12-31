@@ -1,0 +1,35 @@
+{
+  "_comment": "Template. Do not edit it: put your own settings in config.llm.roster.private.json next to it. That file overrides this one and git ignores it. See README.md.",
+  "roster": [
+    {
+      "name": "slot-1",
+      "provider": "openai_compatible",
+      "api_key": "YOUR_KEY_HERE",
+      "base_url": "https://api.openai.com/v1",
+      "model": "YOUR_MODEL_HERE",
+      "temperature": 0.2,
+      "think": null,
+      "reasoning_effort": null
+    },
+    {
+      "name": "slot-2",
+      "provider": "openai_compatible",
+      "api_key": "YOUR_KEY_HERE",
+      "base_url": "https://api.openai.com/v1",
+      "model": "YOUR_MODEL_HERE",
+      "temperature": 0.2,
+      "think": null,
+      "reasoning_effort": null
+    },
+    {
+      "name": "slot-3",
+      "provider": "openai_compatible",
+      "api_key": "YOUR_KEY_HERE",
+      "base_url": "https://api.openai.com/v1",
+      "model": "YOUR_MODEL_HERE",
+      "temperature": 0.2,
+      "think": null,
+      "reasoning_effort": null
+    }
+  ]
+}

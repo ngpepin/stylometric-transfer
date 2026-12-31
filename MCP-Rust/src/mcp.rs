@@ -1,32 +1,31 @@
-//! MCP server: JSON-RPC 2.0 over stdio or a minimal HTTP listener.
+//! MCP protocol layer: JSON-RPC 2.0 dispatch and the tool catalogue.
+//!
+//! [`crate::transport`] carries these messages over stdio and HTTP.
 //!
 //! Exposes the stylometric pipeline as MCP tools. Fully self-contained: prompts,
 //! tunables, spelling rules, and word lists are embedded from `resources/`.
 
 use crate::apply::{apply_fingerprint, ApplyOptions, PersonOverride};
 use crate::fingerprint::{build_fingerprint, Document, FingerprintOptions};
+use crate::control::RunControl;
 use crate::llm::LlmConfig;
 use crate::scoring::{
-    calibrated_style_match_probability, compute_fingerprint_similarity, compute_style_compliance,
+    compute_fingerprint_similarity, compute_style_compliance, style_match_probability,
 };
 use crate::store;
 use crate::text;
 use serde_json::{json, Value};
-use std::io::{BufRead, Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::time::Duration;
 
-/// Hard cap on an HTTP request (headers + body) so a bogus Content-Length
-/// cannot grow the buffer without bound.
-const MAX_HTTP_REQUEST: usize = 8 * 1024 * 1024;
-/// Per-read/per-write timeout so a stalled client cannot block a worker.
-const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// MCP protocol revision implemented by this server.
+/// Revision assumed when a client does not name one.
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
-/// Revisions accepted during initialization; other requests receive the default revision.
+/// Accepted revisions, oldest first. A client asking for any other revision is
+/// offered the newest, as the specification recommends.
 const SUPPORTED_PROTOCOLS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+/// Tools that call a language model and may run for many minutes.
+const LLM_TOOLS: &[&str] = &["fingerprint", "apply", "parse_humanizer_guidelines"];
+/// Usage summary offered to the client model during initialization.
+const INSTRUCTIONS: &str = "Build a style fingerprint from a corpus with `fingerprint` (set `store` to receive a GUID), then rewrite Markdown with `apply`, passing the fingerprint or its GUID. Rewrites preserve meaning; always review the returned `deviations`, where `apply.chunk` marks text that could not be rewritten. `rate` and `similarity` are local and fast; `fingerprint` and `apply` call a language model and can take minutes.";
 /// Server name reported during `initialize`.
 pub const SERVER_NAME: &str = "stylometric-mcp";
 
@@ -41,173 +40,256 @@ pub fn resolve_store_dir() -> PathBuf {
     }
 }
 
-/// Extract an owned string from optional JSON tool arguments.
-fn arg_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key).and_then(Value::as_str).map(str::to_string)
+/// Read an optional argument, rejecting a value of the wrong type.
+///
+/// Ignoring a mistyped argument would silently run the tool with a default the
+/// caller did not choose. An explicit null counts as absent.
+fn typed<'a, T>(
+    args: &'a Value,
+    key: &str,
+    expected: &str,
+    read: impl Fn(&'a Value) -> Option<T>,
+) -> Result<Option<T>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => read(value)
+            .map(Some)
+            .ok_or_else(|| format!("`{key}` must be {expected}")),
+    }
 }
 
-/// Extract an optional Boolean without coercing other JSON types.
-fn arg_bool(args: &Value, key: &str) -> Option<bool> {
-    args.get(key).and_then(Value::as_bool)
+fn arg_str(args: &Value, key: &str) -> Result<Option<String>, String> {
+    typed(args, key, "a string", |value| value.as_str().map(str::to_string))
+}
+
+/// Read a string for which an empty value means "not given".
+fn arg_name(args: &Value, key: &str) -> Result<Option<String>, String> {
+    Ok(arg_str(args, key)?.filter(|value| !value.trim().is_empty()))
+}
+
+fn arg_bool(args: &Value, key: &str) -> Result<Option<bool>, String> {
+    typed(args, key, "a boolean", Value::as_bool)
+}
+
+fn arg_u64(args: &Value, key: &str) -> Result<Option<u64>, String> {
+    typed(args, key, "a non-negative integer", Value::as_u64)
+}
+
+fn arg_object(args: &Value, key: &str) -> Result<Option<Value>, String> {
+    typed(args, key, "an object", |value| Some(value).filter(|v| v.is_object()).cloned())
 }
 
 /// Collect documents from `documents[]` or a single `text` string.
 fn documents_from(args: &Value) -> Result<Vec<Document>, String> {
-    if let Some(items) = args.get("documents").and_then(Value::as_array) {
-        let mut docs = Vec::new();
-        for (index, item) in items.iter().enumerate() {
-            let text = item
-                .get("text")
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("documents[{index}].text is required"))?;
-            let title = item.get("title").and_then(Value::as_str).unwrap_or("");
-            docs.push(Document {
-                title: title.to_string(),
-                text: text.to_string(),
-            });
-        }
-        if !docs.is_empty() {
-            return Ok(docs);
-        }
+    let items = typed(args, "documents", "an array", Value::as_array)?;
+    let mut docs = Vec::new();
+    for (index, item) in items.into_iter().flatten().enumerate() {
+        let text = item
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("documents[{index}].text is required and must be a string"))?;
+        let title = item.get("title").and_then(Value::as_str).unwrap_or("");
+        docs.push(Document {
+            // Untitled documents still need distinguishable names in the report.
+            title: if title.trim().is_empty() {
+                format!("document-{}", index + 1)
+            } else {
+                title.to_string()
+            },
+            text: text.to_string(),
+        });
     }
-    let text = arg_str(args, "text").ok_or("provide either `documents` or `text`")?;
-    let title = arg_str(args, "title").unwrap_or_else(|| "corpus".to_string());
+    if !docs.is_empty() {
+        return Ok(docs);
+    }
+    let text = arg_str(args, "text")?.ok_or("provide either `documents` or `text`")?;
+    let title = arg_name(args, "title")?.unwrap_or_else(|| "corpus".to_string());
     Ok(vec![Document { title, text }])
 }
 
 /// Load a fingerprint supplied inline or referenced by GUID.
-fn fingerprint_from(args: &Value) -> Result<Value, String> {
-    if let Some(value) = args.get("fingerprint") {
-        if value.is_object() {
-            return Ok(value.clone());
-        }
+fn fingerprint_from(args: &Value, inline: &str, guid: &str) -> Result<Value, String> {
+    if let Some(value) = arg_object(args, inline)? {
+        return Ok(value);
     }
-    let guid = arg_str(args, "guid").ok_or("provide either `fingerprint` or `guid`")?;
+    let guid = arg_str(args, guid)?.ok_or_else(|| format!("provide either `{inline}` or `{guid}`"))?;
     store::load(&resolve_store_dir(), &guid)
 }
 
 /// Map a person override string to its enum value.
-fn person_from(value: Option<String>) -> Option<PersonOverride> {
+fn person_from(value: Option<String>) -> Result<Option<PersonOverride>, String> {
     match value.as_deref() {
-        Some("first") | Some("1st") | Some("1st-person") => Some(PersonOverride::First),
-        Some("second") | Some("2nd") | Some("2nd-person") => Some(PersonOverride::Second),
-        Some("third") | Some("3rd") | Some("3rd-person") => Some(PersonOverride::Third),
-        _ => None,
+        None => Ok(None),
+        Some("first" | "1st" | "1st-person") => Ok(Some(PersonOverride::First)),
+        Some("second" | "2nd" | "2nd-person") => Ok(Some(PersonOverride::Second)),
+        Some("third" | "3rd" | "3rd-person") => Ok(Some(PersonOverride::Third)),
+        Some(other) => Err(format!("`person` must be first, second or third, not {other:?}")),
     }
 }
 
 /// Tool catalogue returned by `tools/list`.
 pub fn tool_definitions() -> Value {
+    // Reusable parts of the input schemas.
+    let fingerprint = json!({"type": "object", "description": "Inline style fingerprint JSON, as returned by the fingerprint tool."});
+    let guid = json!({"type": "string", "description": "GUID of a stored fingerprint; used when no inline fingerprint is given."});
+    let documents = json!({
+        "type": "array",
+        "description": "Corpus documents. Provide this or `text`.",
+        "items": {
+            "type": "object",
+            "properties": {"title": {"type": "string"}, "text": {"type": "string"}},
+            "required": ["text"]
+        }
+    });
+    let debug = json!({"type": "boolean", "description": "Log raw model output to the server's stderr."});
+    // Hints that let clients decide which calls need confirmation.
+    let local = json!({"readOnlyHint": true, "openWorldHint": false});
     json!({"tools": [
-              {
-                  "name": "fingerprint",
-                  "description": "Build an explicit, interpretable JSON style fingerprint from a corpus.",
-                  "inputSchema": {
-                      "type": "object",
-                      "properties": {
-                          "documents": {
-                              "type": "array",
-                              "items": {
-                                  "type": "object",
-                                  "properties": {"title": {"type": "string"}, "text": {"type": "string"}},
-                                  "required": ["text"]
-                              }
-                          },
-                          "text": {"type": "string"},
-                          "title": {"type": "string"},
-                          "profile_id": {"type": "string"},
-                          "author_name": {"type": "string"},
-                          "fiction": {"type": "boolean"},
-                          "excerpt_words": {"type": "integer", "minimum": 200},
-                          "store": {"type": "boolean"},
-                          "allow_scaffold": {"type": "boolean"}
-                      }
-                  }
-              },
-              {
-                  "name": "apply",
-                  "description": "Rewrite Markdown to match a fingerprint while preserving meaning.",
-                  "inputSchema": {
-                      "type": "object",
-                      "properties": {
-                          "markdown": {"type": "string"},
-                          "fingerprint": {"type": "object"},
-                          "guid": {"type": "string"},
-                          "fiction": {"type": "boolean"},
-                          "person": {"type": "string", "enum": ["first", "second", "third"]},
-                          "author_name": {"type": "string"},
-                          "max_retries": {"type": "integer", "minimum": 0}
-       ,"perplexity": {"type": "string", "enum": ["default", "low", "medium", "high", "extreme"]},
-       "roster": {"type": "array", "items": {"type": "string"}},
-    "roster_seed": {"type": "integer", "minimum": 0},
-    "variance_seed": {"type": "integer", "minimum": 0},
-                        "tunables": {"type": "object"},
-                        "humanizer_rules": {"type": "array", "items": {"type": "object"}},
-                        "debug": {"type": "boolean"}
-                      },
-                      "required": ["markdown"]
-                  }
-              },
-              {
-                  "name": "parse_humanizer_guidelines",
-                  "description": "Parse supplied humanizer guidelines into structured rules.",
-                  "inputSchema": {"type": "object", "properties": {"raw_guidelines": {"type": "string"}, "debug": {"type": "boolean"}}, "required": ["raw_guidelines"]}
-              },
-              {
-                  "name": "rate",
-                  "description": "Score how well a text matches a fingerprint (compliance plus calibrated probability).",
-                  "inputSchema": {
-                      "type": "object",
-                      "properties": {
-                          "text": {"type": "string"},
-                          "fingerprint": {"type": "object"},
-                          "guid": {"type": "string"}
-                      },
-                      "required": ["text"]
-                  }
-              },
-              {
-                  "name": "similarity",
-                  "description": "Compare two fingerprints using interpretable component metrics.",
-                  "inputSchema": {
-                      "type": "object",
-                      "properties": {
-                          "fingerprint_a": {"type": "object"},
-                          "fingerprint_b": {"type": "object"},
-                          "guid_a": {"type": "string"},
-                          "guid_b": {"type": "string"}
-                      }
-                  }
-              },
-              {
-                  "name": "get_fingerprint",
-                  "description": "Fetch a stored fingerprint by GUID.",
-                  "inputSchema": {
-                      "type": "object",
-                      "properties": {"guid": {"type": "string"}},
-                      "required": ["guid"]
-                  }
-              }
-          ]})
+        {
+            "name": "fingerprint",
+            "description": "Build an explicit, interpretable JSON style fingerprint from a corpus. Calls a language model and can take minutes.",
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "documents": documents,
+                    "text": {"type": "string", "description": "A single-document corpus."},
+                    "title": {"type": "string", "description": "Title for `text`."},
+                    "profile_id": {"type": "string"},
+                    "author_name": {"type": "string"},
+                    "fiction": {"type": "boolean", "description": "Treat quotations as the author's dialogue (true) or as quoted sources (false); detected when omitted."},
+                    "excerpt_words": {"type": "integer", "minimum": 200, "description": "Approximate word budget for the excerpts shown to the model; default 1200."},
+                    "store": {"type": "boolean", "description": "Save the fingerprint and return its GUID."},
+                    "allow_scaffold": {"type": "boolean", "description": "Return a measurements-only fingerprint if the model fails, instead of an error."}
+                }
+            }
+        },
+        {
+            "name": "apply",
+            "description": "Rewrite Markdown to match a fingerprint while preserving meaning. Code, quotations, citations, math and HTML are protected. Calls a language model and can take minutes. The result's `checks` say how many sentence pairs to compare with the source, which banned words are left, which habits of the draft are gone and how many passages were left alone; `deviations` holds the details to review.",
+            "annotations": {"readOnlyHint": true, "openWorldHint": true},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "markdown": {"type": "string"},
+                    "fingerprint": fingerprint,
+                    "guid": guid,
+                    "fiction": {"type": "boolean", "description": "Rewrite quoted dialogue (true) or preserve quotations verbatim (false); detected when omitted."},
+                    "person": {"type": "string", "enum": ["first", "second", "third"], "description": "Force the narrative voice."},
+                    "author_name": {"type": "string", "description": "Name to use occasionally when `person` is third."},
+                    "max_retries": {"type": "integer", "minimum": 0, "description": "Extra rewrite attempts per chunk after the first."},
+                    "perplexity": {"type": "string", "enum": ["default", "low", "medium", "high", "extreme"], "description": "Bounded variation preset."},
+                    "roster_enabled": {"type": "boolean", "description": "Override server default rotation for this call; false uses only the base model."},
+                    "roster": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Ordered model IDs from get_roster; a nonempty list enables rotation for this call."},
+                    "roster_seed": {"type": "integer", "minimum": 0, "description": "Shuffle each complete roster cycle reproducibly; omit for round robin. Zero is a valid deterministic seed."},
+                    "variance_seed": {"type": "integer", "minimum": 0, "description": "Seed for bounded variation; zero requests fresh randomness."},
+                    "tunables": {"type": "object", "description": "Changes to the embedded tunables; settings left out keep their defaults."},
+                    "humanizer_rules": {"type": "array", "items": {"type": "object"}, "description": "Rules from parse_humanizer_guidelines."},
+                    "debug": debug
+                },
+                "required": ["markdown"]
+            }
+        },
+        {
+            "name": "get_roster",
+            "description": "Discover the configured model roster and its default activation policy without exposing provider connections or credentials.",
+            "annotations": local,
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "parse_humanizer_guidelines",
+            "description": "Parse supplied humanizer guidelines into structured rules.",
+            "annotations": {"readOnlyHint": true, "openWorldHint": true},
+            "inputSchema": {"type": "object", "properties": {"raw_guidelines": {"type": "string"}, "debug": debug}, "required": ["raw_guidelines"]}
+        },
+        {
+            "name": "rate",
+            "description": "Score how well a text matches a fingerprint (compliance plus calibrated probability).",
+            "annotations": local,
+            "inputSchema": {
+                "type": "object",
+                "properties": {"text": {"type": "string"}, "fingerprint": fingerprint, "guid": guid},
+                "required": ["text"]
+            }
+        },
+        {
+            "name": "similarity",
+            "description": "Compare two fingerprints using interpretable component metrics.",
+            "annotations": local,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "fingerprint_a": fingerprint,
+                    "fingerprint_b": fingerprint,
+                    "guid_a": guid,
+                    "guid_b": guid
+                }
+            }
+        },
+        {
+            "name": "refresh_profile",
+            "description": "Add or update the author profile of an existing fingerprint from the author's corpus: how the author's measurements vary, and how common words compare with other writers. Runs locally in seconds, without a language model. Scores then use the author's own calibration.",
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "documents": documents,
+                    "text": {"type": "string", "description": "A single-document corpus."},
+                    "fingerprint": fingerprint,
+                    "guid": guid,
+                    "fiction": {"type": "boolean", "description": "Treat quotations as the author's dialogue (true) or as quoted sources (false); detected when omitted."},
+                    "store": {"type": "boolean", "description": "Save the result as a new fingerprint and return its GUID; the original stays unchanged."}
+                }
+            }
+        },
+        {
+            "name": "get_fingerprint",
+            "description": "Fetch a stored fingerprint by GUID.",
+            "annotations": local,
+            "inputSchema": {
+                "type": "object",
+                "properties": {"guid": {"type": "string"}},
+                "required": ["guid"]
+            }
+        }
+    ]})
+}
+
+/// True when the catalogue contains a tool called `name`.
+fn is_known_tool(name: &str) -> bool {
+    tool_definitions()["tools"]
+        .as_array()
+        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == name))
+}
+
+/// Execute one tool call that nobody can cancel or observe.
+#[cfg(test)]
+pub fn call_tool(name: &str, args: &Value, config: &LlmConfig) -> Result<Value, String> {
+    call_tool_controlled(name, args, config, &RunControl::default())
 }
 
 /// Execute one MCP tool call.
-pub fn call_tool(name: &str, args: &Value, config: &LlmConfig) -> Result<Value, String> {
+fn call_tool_controlled(
+    name: &str,
+    args: &Value,
+    config: &LlmConfig,
+    control: &RunControl,
+) -> Result<Value, String> {
     match name {
         "fingerprint" => {
             let documents = documents_from(args)?;
             let options = FingerprintOptions {
-                profile_id: arg_str(args, "profile_id").unwrap_or_else(|| "profile".to_string()),
-                author_name: arg_str(args, "author_name").unwrap_or_else(|| "author".to_string()),
-                fiction: arg_bool(args, "fiction"),
-                excerpt_words: args
-                    .get("excerpt_words")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1200) as usize,
-                allow_scaffold: arg_bool(args, "allow_scaffold").unwrap_or(false),
+                profile_id: arg_name(args, "profile_id")?.unwrap_or_else(|| "profile".to_string()),
+                author_name: arg_name(args, "author_name")?.unwrap_or_else(|| "author".to_string()),
+                fiction: arg_bool(args, "fiction")?,
+                excerpt_words: arg_u64(args, "excerpt_words")?.unwrap_or(1200) as usize,
+                allow_scaffold: arg_bool(args, "allow_scaffold")?.unwrap_or(false),
+                control: control.clone(),
             };
+            // Checked before synthesis: a typo must not cost a completed run.
+            let should_store = arg_bool(args, "store")?.unwrap_or(false);
             let fingerprint = build_fingerprint(&documents, &options, config)?;
-            let guid = if arg_bool(args, "store").unwrap_or(false) {
+            let guid = if should_store {
                 let dir = resolve_store_dir();
                 let meta = json!({
                     "profile_id": options.profile_id,
@@ -218,7 +300,10 @@ pub fn call_tool(name: &str, args: &Value, config: &LlmConfig) -> Result<Value, 
             } else {
                 None
             };
-            let mut result = json!({"document_count": documents.len()});
+            let mut result = json!({
+                "document_count": documents.len(),
+                "schema_warnings": crate::validate::validate(&fingerprint)
+            });
             result["fingerprint"] = fingerprint;
             if let Some(guid) = guid {
                 result["guid"] = json!(guid);
@@ -226,114 +311,129 @@ pub fn call_tool(name: &str, args: &Value, config: &LlmConfig) -> Result<Value, 
             Ok(result)
         }
         "apply" => {
-            let markdown = arg_str(args, "markdown").ok_or("`markdown` is required")?;
-            let fingerprint = fingerprint_from(args)?;
+            let markdown = arg_str(args, "markdown")?.ok_or("`markdown` is required")?;
+            let fingerprint = fingerprint_from(args, "fingerprint", "guid")?;
             let options = ApplyOptions {
-                fiction: arg_bool(args, "fiction"),
-                person: person_from(arg_str(args, "person")),
-                author_name: arg_str(args, "author_name"),
-                max_retries: args
-                    .get("max_retries")
-                    .and_then(Value::as_u64)
-                    .map(|v| v as u32),
-                perplexity: arg_str(args, "perplexity"),
-                roster: match args.get("roster") {
-                    None => Vec::new(),
-                    Some(value) => value
-                        .as_array()
-                        .ok_or("roster must be an array")?
-                        .iter()
-                        .map(|v| {
-                            v.as_str()
-                                .map(str::to_owned)
-                                .ok_or("roster entries must be model strings")
-                        })
-                        .collect::<Result<Vec<_>, _>>()?,
-                },
-                roster_seed: args.get("roster_seed").and_then(Value::as_u64),
-                variance_seed: args.get("variance_seed").and_then(Value::as_u64),
-                tunables: args.get("tunables").cloned(),
-                humanizer_rules: match args.get("humanizer_rules") { None => Vec::new(), Some(value) => value.as_array().filter(|items| items.iter().all(Value::is_object)).ok_or("humanizer_rules must be an array of objects")?.clone() },
-                debug: arg_bool(args, "debug").unwrap_or(false),
+                fiction: arg_bool(args, "fiction")?,
+                person: person_from(arg_name(args, "person")?)?,
+                author_name: arg_name(args, "author_name")?,
+                max_retries: arg_u64(args, "max_retries")?
+                    .map(|count| u32::try_from(count).map_err(|_| "`max_retries` is too large"))
+                    .transpose()?,
+                perplexity: arg_name(args, "perplexity")?,
+                roster: typed(args, "roster", "an array of model strings", |value| {
+                    value.as_array()?.iter().map(|model| model.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>()
+                })?
+                .unwrap_or_default(),
+                roster_enabled: arg_bool(args, "roster_enabled")?,
+                roster_seed: arg_u64(args, "roster_seed")?,
+                variance_seed: arg_u64(args, "variance_seed")?,
+                tunables: arg_object(args, "tunables")?,
+                humanizer_rules: typed(args, "humanizer_rules", "an array of objects", |value| {
+                    value.as_array().filter(|items| items.iter().all(Value::is_object)).cloned()
+                })?
+                .unwrap_or_default(),
+                debug: arg_bool(args, "debug")?.unwrap_or(false),
+                control: control.clone(),
             };
             apply_fingerprint(&fingerprint, &markdown, config, &options)
         }
+        "get_roster" => {
+            if !args.as_object().is_some_and(|value| value.is_empty()) {
+                return Err("get_roster does not accept arguments".into());
+            }
+            let configured: Vec<&str> = config.providers.iter().map(|p| p.model.as_str()).collect();
+            let mut available = vec![config.model.as_str()];
+            for model in &configured {
+                if !available.contains(model) {
+                    available.push(model);
+                }
+            }
+            Ok(json!({
+                "base_model": config.model,
+                "roster_enabled": config.default_roster_enabled(),
+                "roster": configured,
+                "available_models": available
+            }))
+        }
         "parse_humanizer_guidelines" => {
-            let raw = arg_str(args, "raw_guidelines").ok_or("raw_guidelines is required")?;
+            let raw = arg_name(args, "raw_guidelines")?.ok_or("raw_guidelines is required")?;
+            config.require_ready()?;
+            let debug = arg_bool(args, "debug")?.unwrap_or(false);
             let system = crate::resources::prompt("humanizer_parse", "system").ok_or("missing guideline system prompt")?;
             let mut user = crate::resources::prompt_group("humanizer_parse").and_then(|g| g.get("user")).cloned().ok_or("missing guideline user prompt")?;
             user["raw_guidelines"] = json!(raw);
             let messages = [crate::llm::Message::system(system), crate::llm::Message::user(user.to_string())];
- let mut parser_config = config.clone();
- parser_config.max_tokens = config.max_tokens.min(4096);
- parser_config.timeout_seconds = config.timeout_seconds.min(120);
- parser_config.max_retries = 0;
- if config.base_url.contains(":11434/") {
- parser_config.think = Some(false);
- parser_config.response_format = Some(json!({
- "type": "json_schema",
- "json_schema": {"name": "humanizer_rules", "strict": true, "schema": {
- "type": "object", "additionalProperties": false,
- "properties": {"rules": {"type": "array", "items": {
- "type": "object", "additionalProperties": false,
- "properties": {
- "title": {"type": "string"},
- "problem": {"type": ["string", "null"]},
- "words_to_watch": {"type": "array", "items": {"type": "string"}},
- "category": {"type": ["string", "null"]}
- }, "required": ["title", "problem", "words_to_watch", "category"]
- }}, "notes": {"type": "array", "items": {"type": "string"}}},
- "required": ["rules", "notes"]
- }}
- }));
- }
- let completion = crate::llm::chat_completions(&parser_config, &messages, Some(0.0))?;
-            if arg_bool(args, "debug") == Some(true) { eprintln!("[MCP LLM] {}", completion.content); }
-            let parsed = crate::llm::parse_json_lenient(&completion.content).ok_or("invalid guideline JSON")?;
+            // Callers fall back to a local parser, so a slow or failing parse
+            // should end quickly instead of retrying.
+            let mut parser_config = config.clone();
+            parser_config.max_tokens = config.max_tokens.min(4096);
+            parser_config.timeout_seconds = config.timeout_seconds.min(120);
+            parser_config.max_retries = 0;
+            if config.base_url.contains(":11434/") {
+                parser_config.think = Some(false);
+                parser_config.response_format = Some(json!({
+                    "type": "json_schema",
+                    "json_schema": {"name": "humanizer_rules", "strict": true, "schema": {
+                        "type": "object", "additionalProperties": false,
+                        "properties": {
+                            "rules": {"type": "array", "items": {
+                                "type": "object", "additionalProperties": false,
+                                "properties": {
+                                    "title": {"type": "string"},
+                                    "problem": {"type": ["string", "null"]},
+                                    "words_to_watch": {"type": "array", "items": {"type": "string"}},
+                                    "category": {"type": ["string", "null"]}
+                                },
+                                "required": ["title", "problem", "words_to_watch", "category"]
+                            }},
+                            "notes": {"type": "array", "items": {"type": "string"}}
+                        },
+                        "required": ["rules", "notes"]
+                    }}
+                }));
+            }
+            let mut budget = crate::llm::RetryBudget::controlled(0, control.clone());
+            let completion = crate::llm::chat_completions_budgeted(&parser_config, &messages, Some(0.0), &mut budget)?;
+            if debug { eprintln!("[MCP LLM] {}", completion.content); }
+            let parsed = crate::json_repair::parse_json_lenient(&completion.content).ok_or("invalid guideline JSON")?;
             let rules = parsed.as_array().or_else(|| parsed.get("rules").and_then(Value::as_array)).ok_or("missing guideline rules array")?;
             Ok(json!({"rules": rules}))
         }
         "rate" => {
-            let input = arg_str(args, "text").ok_or("`text` is required")?;
-            let fingerprint = fingerprint_from(args)?;
-            let compliance = compute_style_compliance(&fingerprint, &input);
-            let score = compliance
-                .get("score")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
-            let probability = calibrated_style_match_probability(
-                score,
-                text::estimate_tokens(&input) as u64,
-                0.75,
-                0.12,
-                250,
-            );
-            Ok(json!({
+            let input = arg_str(args, "text")?.ok_or("`text` is required")?;
+            let fingerprint = fingerprint_from(args, "fingerprint", "guid")?;
+            let mut compliance = compute_style_compliance(&fingerprint, &input);
+            let probability = style_match_probability(&mut compliance, text::estimate_tokens(&input) as u64);
+            let mut result = json!({
                 "style_match_probability": probability,
                 "compliance": compliance
-            }))
+            });
+            // With nothing to compare, the reference scoring returns a perfect match.
+            if !fingerprint["measurements"].as_object().is_some_and(|map| !map.is_empty()) {
+                result["warning"] = json!("The fingerprint contains no measurements, so this score is not meaningful.");
+            }
+            Ok(result)
         }
         "similarity" => {
-            let a = match args.get("fingerprint_a") {
-                Some(value) => value.clone(),
-                None => {
-                    let guid =
-                        arg_str(args, "guid_a").ok_or("provide `fingerprint_a` or `guid_a`")?;
-                    store::load(&resolve_store_dir(), &guid)?
-                }
-            };
-            let b = match args.get("fingerprint_b") {
-                Some(value) => value.clone(),
-                None => {
-                    let guid =
-                        arg_str(args, "guid_b").ok_or("provide `fingerprint_b` or `guid_b`")?;
-                    store::load(&resolve_store_dir(), &guid)?
-                }
-            };
+            let a = fingerprint_from(args, "fingerprint_a", "guid_a")?;
+            let b = fingerprint_from(args, "fingerprint_b", "guid_b")?;
             compute_fingerprint_similarity(&a, &b, None)
         }
+        "refresh_profile" => {
+            let documents = documents_from(args)?;
+            let mut fingerprint = fingerprint_from(args, "fingerprint", "guid")?;
+            let should_store = arg_bool(args, "store")?.unwrap_or(false);
+            let mut result = crate::fingerprint::refresh_profile(&mut fingerprint, &documents, arg_bool(args, "fiction")?)?;
+            if should_store {
+                let meta = json!({"profile_id": fingerprint["profile_id"], "document_count": documents.len()});
+                result["guid"] = json!(store::save(&resolve_store_dir(), &fingerprint, &meta)?);
+            }
+            result["fingerprint"] = fingerprint;
+            Ok(result)
+        }
         "get_fingerprint" => {
-            let guid = arg_str(args, "guid").ok_or("`guid` is required")?;
+            let guid = arg_str(args, "guid")?.ok_or("`guid` is required")?;
             store::load(&resolve_store_dir(), &guid)
         }
         other => Err(format!("unknown tool: {other}")),
@@ -341,12 +441,52 @@ pub fn call_tool(name: &str, args: &Value, config: &LlmConfig) -> Result<Value, 
 }
 
 /// Construct a JSON-RPC protocol error, distinct from an MCP tool execution error.
-fn error_response(id: &Value, code: i64, message: &str) -> Value {
+pub fn error_response(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-/// Handle one JSON-RPC request. Returns `None` for notifications.
+/// True when any request in `message` calls a tool that may run for minutes.
+pub fn calls_llm_tool(message: &Value) -> bool {
+    let requests = message.as_array().map_or(std::slice::from_ref(message), Vec::as_slice);
+    requests.iter().any(|request| {
+        request["method"] == "tools/call"
+            && request["params"]["name"]
+                .as_str()
+                .is_some_and(|name| LLM_TOOLS.contains(&name))
+    })
+}
+
+/// Handle a single request or a JSON-RPC batch. Returns `None` when nothing in
+/// the message expects an answer. `controls` holds one handle per request.
+pub fn handle_message(message: &Value, config: &LlmConfig, controls: &[RunControl]) -> Option<Value> {
+    let control = |index: usize| controls.get(index).cloned().unwrap_or_default();
+    match message.as_array().filter(|batch| !batch.is_empty()) {
+        Some(batch) => {
+            let responses: Vec<Value> = batch
+                .iter()
+                .enumerate()
+                .filter_map(|(index, request)| handle_request_controlled(request, config, &control(index)))
+                .collect();
+            // A batch of notifications has nothing to answer.
+            if responses.is_empty() {
+                None
+            } else {
+                Some(Value::Array(responses))
+            }
+        }
+        None => handle_request_controlled(message, config, &control(0)),
+    }
+}
+
+/// Handle one JSON-RPC request that nobody can cancel or observe.
+#[cfg(test)]
 pub fn handle_request(request: &Value, config: &LlmConfig) -> Option<Value> {
+    handle_request_controlled(request, config, &RunControl::default())
+}
+
+/// Handle one JSON-RPC request. Returns `None` for notifications and for
+/// requests that were cancelled, which must not be answered.
+fn handle_request_controlled(request: &Value, config: &LlmConfig, control: &RunControl) -> Option<Value> {
     let method = request.get("method").and_then(Value::as_str);
     let id = request.get("id").cloned();
     if !request.is_object()
@@ -360,10 +500,7 @@ pub fn handle_request(request: &Value, config: &LlmConfig) -> Option<Value> {
     }
     let method = method.unwrap();
     // Valid notifications do not receive a JSON-RPC response.
-    if id.is_none() {
-        return None;
-    }
-    let id = id.unwrap();
+    let id = id?;
     let empty = json!({});
     let params = request.get("params").unwrap_or(&empty);
     if !params.is_object() {
@@ -371,12 +508,27 @@ pub fn handle_request(request: &Value, config: &LlmConfig) -> Option<Value> {
     }
 
     let outcome: Result<Value, (i64, String)> = match method {
-        "initialize" => Ok(json!({
-        "protocolVersion": params.get("protocolVersion").and_then(Value::as_str)
-        .filter(|version| SUPPORTED_PROTOCOLS.contains(version)).unwrap_or(PROTOCOL_VERSION),
-                   "serverInfo": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
-                   "capabilities": {"tools": {"listChanged": false}}
-               })),
+        "initialize" => {
+            let version = match params.get("protocolVersion").and_then(Value::as_str) {
+                None => PROTOCOL_VERSION,
+                Some(version) => SUPPORTED_PROTOCOLS
+                    .iter()
+                    .find(|supported| **supported == version)
+                    .or(SUPPORTED_PROTOCOLS.last())
+                    .unwrap_or(&PROTOCOL_VERSION),
+            };
+            Ok(json!({
+                "protocolVersion": version,
+                "serverInfo": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
+                "capabilities": {"tools": {"listChanged": false}},
+                "instructions": match config.require_all_ready() {
+                    Ok(()) => INSTRUCTIONS.to_string(),
+                    Err(problem) => format!(
+                        "SETUP NEEDED, tell the user: {problem} Until then `fingerprint`, `apply` and `parse_humanizer_guidelines` fail; the other tools work.\n\n{INSTRUCTIONS}"
+                    ),
+                }
+            }))
+        }
         "ping" => Ok(json!({})),
         "tools/list" => Ok(tool_definitions()),
         "tools/call" => {
@@ -395,8 +547,21 @@ pub fn handle_request(request: &Value, config: &LlmConfig) -> Option<Value> {
                     "tool arguments must be an object",
                 ));
             }
+            if !is_known_tool(name) {
+                return Some(error_response(&id, -32602, &format!("unknown tool: {name}")));
+            }
+            // A defect in one tool must not take down the server or its worker.
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                call_tool_controlled(name, arguments, config, control)
+            }));
+            if control.is_cancelled() {
+                return None;
+            }
+            let Ok(outcome) = outcome else {
+                return Some(error_response(&id, -32603, "internal error while running the tool; see the server log"));
+            };
             // Application failures are reported within the MCP result envelope.
-            match call_tool(name, arguments, config) {
+            match outcome {
                 Ok(value) => Ok(json!({
                 "content": [{"type": "text", "text": value.to_string()}],
                                    "structuredContent": value,
@@ -422,6 +587,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn roster_discovery_and_request_validation() {
+        let mut cfg = LlmConfig { model: "base".into(), roster_enabled: Some(false), ..Default::default() };
+        cfg.providers = vec![LlmConfig { model: "alternate".into(), api_key: "private-key".into(), base_url: "private-endpoint".into(), extra_headers: vec![("X-Test".into(), "private-header".into())], ..Default::default() }];
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_roster","arguments":{}}});
+        let response = handle_request(&request, &cfg).unwrap();
+        assert_eq!(response["result"]["isError"], false);
+        assert_eq!(response["result"]["structuredContent"], json!({"base_model":"base","roster_enabled":false,"roster":["alternate"],"available_models":["base","alternate"]}));
+        assert!(!response.to_string().contains("private-"));
+        assert!(tool_definitions()["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "get_roster"));
+        for invalid in [json!({"roster_enabled":"yes"}), json!({"roster_seed":-1}), json!({"roster":[{"base_url":"untrusted"}]}), json!({"roster_enabled":false,"roster":["alternate"]}), json!({"roster":["unknown"]})] {
+            let mut args = json!({"markdown":"Sample text.","fingerprint":{}});
+            args.as_object_mut().unwrap().extend(invalid.as_object().unwrap().clone());
+            assert!(call_tool("apply", &args, &cfg).is_err());
+        }
+        assert!(call_tool("get_roster", &json!({"api_key":"ignored"}), &cfg).is_err());
+    }
+
+    #[test]
+    fn roster_selection_changes_between_mcp_apply_calls() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            let mut models = Vec::new();
+            for _ in 0..6 {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(std::time::Instant::now() < deadline, "mock request timed out");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(e) => panic!("mock accept failed: {e}"),
+                    }
+                };
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line.trim().is_empty() { break; }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                models.push(body["model"].as_str().unwrap().to_string());
+                let content = json!({"final_markdown":"Sample rewritten text.","deviations":[]}).to_string();
+                let output = json!({"choices":[{"message":{"content":content}}]}).to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", output.len(), output).unwrap();
+            }
+            models
+        });
+        let mut cfg = LlmConfig { model:"base".into(), base_url:format!("http://{address}"), max_retries:0, timeout_seconds:5, roster_enabled:Some(false), ..Default::default() };
+        cfg.providers = ["a", "b"].iter().map(|model| LlmConfig { model:(*model).into(), ..cfg.clone() }).collect();
+        let mut args = json!({"markdown":format!("{}\n\n{}", "alpha ".repeat(400), "beta ".repeat(400)),"fingerprint":{},"fiction":false,"max_retries":0});
+        for (id, expected, enabled) in [(1,json!(["base","base"]),false),(2,json!(["b","a"]),true),(3,json!(["base","base"]),false)] {
+            if id == 2 { args["roster"] = json!(["b","a"]); }
+            if id == 3 { args.as_object_mut().unwrap().remove("roster"); }
+            let response = handle_request(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"apply","arguments":args}}), &cfg).unwrap();
+            assert_eq!(response["result"]["isError"], false, "{response}");
+            let result = &response["result"]["structuredContent"];
+            assert_eq!(result["roster_enabled"], enabled);
+            assert_eq!(result["chunk_models"], expected);
+        }
+        assert_eq!(server.join().unwrap(), ["base","base","b","a","base","base"]);
+    }
+
+    #[test]
     fn initialize_negotiates_supported_revision() {
         let cfg = LlmConfig::default();
         for version in SUPPORTED_PROTOCOLS {
@@ -431,6 +672,90 @@ mod tests {
                 *version
             );
         }
+    }
+
+    #[test]
+    fn clients_are_told_when_the_settings_are_not_filled_in() {
+        let cfg = LlmConfig { setup_problem: Some(crate::settings::message(&["model is missing".into()], None)), ..Default::default() };
+        let call = |method: &str, params: Value| {
+            handle_request(&json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params}), &cfg).unwrap()
+        };
+        let text = call("initialize", json!({}))["result"]["instructions"].as_str().unwrap().to_string();
+        assert!(text.starts_with("SETUP NEEDED") && text.contains("model is missing") && text.ends_with(INSTRUCTIONS));
+        for (name, arguments) in [
+            ("fingerprint", json!({"text": "Some words to profile."})),
+            ("apply", json!({"fingerprint": {"profile_id": "p"}, "markdown": "Some words."})),
+            ("parse_humanizer_guidelines", json!({"raw_guidelines": "Be brief."})),
+        ] {
+            let reply = call("tools/call", json!({"name": name, "arguments": arguments}));
+            assert_eq!(reply["result"]["isError"], true, "{name}: {reply}");
+            assert!(reply.to_string().contains("config.llm.private.json"), "{name}: {reply}");
+        }
+        // Local tools do not need a model.
+        assert_ne!(call("tools/call", json!({"name": "get_roster", "arguments": {}}))["result"]["isError"], true);
+    }
+
+    #[test]
+    fn initialize_offers_the_newest_revision_for_unknown_ones() {
+        let cfg = LlmConfig::default();
+        let negotiate = |params: Value| {
+            let request = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":params});
+            handle_request(&request, &cfg).unwrap()["result"]["protocolVersion"].clone()
+        };
+        assert_eq!(negotiate(json!({"protocolVersion":"2099-01-01"})), "2025-11-25");
+        assert_eq!(negotiate(json!({})), "2024-11-05");
+    }
+
+    #[test]
+    fn mistyped_arguments_are_rejected_by_name() {
+        let cfg = LlmConfig::default();
+        let apply = json!({"markdown":"Text.","fingerprint":{}});
+        let build = json!({"text":"Text."});
+        for (tool, base, key, value) in [
+            ("apply", &apply, "person", json!("fourth")),
+            ("apply", &apply, "fiction", json!("false")),
+            ("apply", &apply, "max_retries", json!(-1)),
+            ("apply", &apply, "max_retries", json!(u64::MAX)),
+            ("apply", &apply, "variance_seed", json!("7")),
+            ("apply", &apply, "tunables", json!([])),
+            ("apply", &apply, "debug", json!(1)),
+            ("apply", &apply, "fingerprint", json!("not an object")),
+            ("fingerprint", &build, "documents", json!("text")),
+            ("fingerprint", &build, "store", json!("yes")),
+            ("fingerprint", &build, "excerpt_words", json!(1.5)),
+        ] {
+            let mut args = base.clone();
+            args[key] = value;
+            let error = call_tool(tool, &args, &cfg).unwrap_err();
+            assert!(error.contains(&format!("`{key}`")), "{key}: {error}");
+        }
+        // Wrappers pass null for options the user left out.
+        let args = json!({"text":"Some text.","fingerprint":{},"guid":null});
+        assert!(call_tool("rate", &args, &cfg).unwrap()["warning"].is_string());
+    }
+
+    #[test]
+    fn unknown_tools_and_batches_follow_the_protocol() {
+        let cfg = LlmConfig::default();
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nope","arguments":{}}});
+        assert_eq!(handle_request(&call, &cfg).unwrap()["error"]["code"], -32602);
+        let batch = json!([
+            {"jsonrpc":"2.0","id":1,"method":"ping"},
+            {"jsonrpc":"2.0","method":"notifications/initialized"},
+            {"jsonrpc":"2.0","id":2,"method":"missing"}
+        ]);
+        let responses = handle_message(&batch, &cfg, &[]).unwrap();
+        assert_eq!(responses.as_array().unwrap().len(), 2);
+        assert_eq!(responses[1]["error"]["code"], -32601);
+        let silent = json!([{"jsonrpc":"2.0","method":"notifications/initialized"}]);
+        assert!(handle_message(&silent, &cfg, &[]).is_none());
+        assert_eq!(handle_message(&json!([]), &cfg, &[]).unwrap()["error"]["code"], -32600);
+        // Every tool that needs a model is routed to the background worker.
+        for tool in LLM_TOOLS {
+            assert!(is_known_tool(tool));
+            assert!(calls_llm_tool(&json!([{"method":"tools/call","params":{"name":tool}}])));
+        }
+        assert!(!calls_llm_tool(&json!({"method":"tools/call","params":{"name":"rate"}})));
     }
 
     #[test]
@@ -452,195 +777,4 @@ mod tests {
             -32601
         );
     }
-}
-
-/// Serve newline-delimited JSON-RPC over stdin/stdout until EOF.
-pub fn serve_stdio(config: &LlmConfig) -> Result<(), String> {
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let line = line.map_err(|e| format!("stdin error: {e}"))?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let response = match serde_json::from_str::<Value>(trimmed) {
-            Ok(request) => handle_request(&request, config),
-            Err(e) => Some(error_response(
-                &Value::Null,
-                -32700,
-                &format!("parse error: {e}"),
-            )),
-        };
-        if let Some(response) = response {
-            writeln!(stdout, "{response}").map_err(|e| format!("stdout error: {e}"))?;
-            stdout.flush().map_err(|e| format!("stdout error: {e}"))?;
-        }
-    }
-    Ok(())
-}
-
-/// Locate the byte immediately following the HTTP header terminator.
-fn find_header_end(buffer: &[u8]) -> Option<usize> {
-    buffer
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .map(|pos| pos + 4)
-}
-
-/// Retrieve a header value using a case-insensitive field-name comparison.
-fn header_value(head: &str, name: &str) -> Option<String> {
-    for line in head.lines() {
-        if let Some((key, value)) = line.split_once(':') {
-            if key.trim().eq_ignore_ascii_case(name) {
-                return Some(value.trim().to_string());
-            }
-        }
-    }
-    None
-}
-
-/// Read with an absolute deadline, preventing slow trickles from extending the request indefinitely.
-fn read_http_chunk(stream: &mut TcpStream, chunk: &mut [u8], deadline: std::time::Instant) -> Result<usize, String> {
-    let remaining = deadline.checked_duration_since(std::time::Instant::now())
-        .filter(|duration| !duration.is_zero())
-        .ok_or("HTTP request deadline exceeded")?;
-    stream.set_read_timeout(Some(remaining)).map_err(|e| e.to_string())?;
-    stream.read(chunk).map_err(|e| e.to_string())
-}
-
-/// Read one Content-Length-delimited request and return a JSON-RPC response.
-fn handle_http_connection(stream: &mut TcpStream, config: &LlmConfig) -> Result<(), String> {
-    stream
-        .set_read_timeout(Some(HTTP_IO_TIMEOUT))
-        .map_err(|e| e.to_string())?;
-    stream
-        .set_write_timeout(Some(HTTP_IO_TIMEOUT))
-        .map_err(|e| e.to_string())?;
-    let deadline = std::time::Instant::now() + HTTP_IO_TIMEOUT;
-    let mut buffer: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let header_end = loop {
-        if let Some(pos) = find_header_end(&buffer) {
-            break pos;
-        }
-        let read = read_http_chunk(stream, &mut chunk, deadline)?;
-        if read == 0 {
-            return if buffer.is_empty() { Ok(()) } else { Err("incomplete HTTP request headers".into()) };
-        }
-        buffer.extend_from_slice(&chunk[..read]);
-        // Enforce the cap in the header loop as well as the body loop.
-        if buffer.len() > MAX_HTTP_REQUEST {
-            return Err("request too large".to_string());
-        }
-    };
-    let head = String::from_utf8_lossy(&buffer[..header_end]).to_string();
-    let length: usize = header_value(&head, "Content-Length")
-        .ok_or("missing Content-Length")?
-        .parse()
-        .map_err(|_| "invalid Content-Length")?;
-    // Reject an oversized declared body before reading any of it.
-    if length > MAX_HTTP_REQUEST || header_end.saturating_add(length) > MAX_HTTP_REQUEST {
-        return Err("request too large".to_string());
-    }
-    while buffer.len() < header_end + length {
-        let read = read_http_chunk(stream, &mut chunk, deadline)?;
-        if read == 0 {
-            return Err("incomplete HTTP request body".into());
-        }
-        buffer.extend_from_slice(&chunk[..read]);
-        if buffer.len() > MAX_HTTP_REQUEST {
-            return Err("request too large".to_string());
-        }
-    }
-    let end = (header_end + length).min(buffer.len());
-    let body = &buffer[header_end..end];
-
-    let payload = match serde_json::from_slice::<Value>(body) {
-        Ok(request) => match handle_request(&request, config) {
-            Some(response) => response.to_string(),
-            None => "{}".to_string(),
-        },
-        Err(e) => error_response(&Value::Null, -32700, &format!("parse error: {e}")).to_string(),
-    };
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        payload.len(),
-        payload
-    );
-    stream
-        .write_all(reply.as_bytes())
-        .map_err(|e| e.to_string())?;
-    stream.flush().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[cfg(test)]
-mod http_robustness_tests {
-    use super::*;
-
-    fn exchange(request: &[u8]) -> Result<(), String> {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let mut client = TcpStream::connect(address).unwrap();
-        let (mut server, _) = listener.accept().unwrap();
-        client.write_all(request).unwrap();
-        client.shutdown(std::net::Shutdown::Write).unwrap();
-        handle_http_connection(&mut server, &LlmConfig::default())
-    }
-
-    #[test]
-    fn rejects_truncated_headers_and_body() {
-        assert!(exchange(b"POST / HTTP/1.1\r\n").unwrap_err().contains("incomplete"));
-        assert!(exchange(b"POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\n{}").unwrap_err().contains("incomplete"));
-    }
-
-    #[test]
-    fn rejects_oversized_and_invalid_lengths() {
-        assert!(exchange(b"POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n").unwrap_err().contains("too large"));
-        assert!(exchange(b"POST / HTTP/1.1\r\nContent-Length: abc\r\n\r\n").is_err());
-        assert!(exchange(b"POST / HTTP/1.1\r\n\r\n").is_err());
-    }
-
-    #[test]
-    fn expired_deadline_does_not_wait_for_client() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (mut server, _) = listener.accept().unwrap();
-        let mut buffer = [0u8; 8];
-        assert!(read_http_chunk(&mut server, &mut buffer, std::time::Instant::now()).unwrap_err().contains("deadline"));
-    }
-}
-
-/// Serve JSON-RPC over a minimal HTTP/1.1 listener (one request per connection).
-pub fn serve_http(bind: &str, config: &LlmConfig) -> Result<(), String> {
-    let listener = TcpListener::bind(bind).map_err(|e| format!("cannot bind {bind}: {e}"))?;
-    println!("{SERVER_NAME} listening on http://{bind}");
-    // Bound both concurrent workers and queued connections. Backpressure is
-    // applied to the listener when the queue fills rather than spawning
-    // an unlimited number of threads.
-    const WORKERS: usize = 8;
-    let (sender, receiver) = std::sync::mpsc::sync_channel::<TcpStream>(WORKERS * 2);
-    let receiver = std::sync::Arc::new(std::sync::Mutex::new(receiver));
-    for _ in 0..WORKERS {
-        let receiver = receiver.clone();
-        let config = config.clone();
-        std::thread::spawn(move || loop {
-            let stream = {
-                let queue = receiver.lock().unwrap_or_else(|e| e.into_inner());
-                queue.recv()
-            };
-            let Ok(mut stream) = stream else { break };
-            if let Err(e) = handle_http_connection(&mut stream, &config) {
-                eprintln!("request error: {e}");
-            }
-        });
-    }
-    for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => sender.send(stream).map_err(|_| "HTTP workers stopped")?,
-            Err(e) => eprintln!("connection error: {e}"),
-        }
-    }
-    Ok(())
 }

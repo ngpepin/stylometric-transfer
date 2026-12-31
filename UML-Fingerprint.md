@@ -2,6 +2,8 @@
 
 This document contains PlantUML Class, Activity, and Sequence diagrams for the fingerprinting pipeline.
 
+The diagrams are conceptual: some method names describe a step instead of naming a function.
+
 ## Class Diagram
 
 ```plantuml
@@ -10,6 +12,8 @@ skinparam style strictuml
 skinparam classAttributeIconSize 0
 
 class LLMConfig {
+  +provider: string
+  +claude_command: string
   +api_key: string
   +base_url: string
   +model: string
@@ -20,6 +24,9 @@ class LLMConfig {
   +max_retries: int
   +backoff_base_seconds: float
   +backoff_max_seconds: float
+  +think: bool
+  +reasoning_effort: string
+  +extra_headers: object
 }
 
 class FingerprintPipeline {
@@ -31,6 +38,8 @@ class FingerprintPipeline {
   +strip_quoted_passages()
   +compute_measurements()
   +compute_humanization_baseline()
+  +add_style_profile()
+  +refresh_style_profile()
   +prefilter_proper_name_phrases()
   +pick_representative_excerpts()
   +build_fingerprint_prompt()
@@ -101,7 +110,12 @@ FingerprintPipeline --> Utils
 ```plantuml
 @startuml
 start
-:Load config.llm.json;
+:Load config.llm.json, overridden by config.llm.private.json;
+if (Required LLM settings filled in?) then (yes)
+else (no)
+  :Say what to fill in, exit code 2;
+  stop
+endif
 :Load prompts.json;
 :Load config.tunables.json (optional);
 :Load lexicon_hints.json (optional);
@@ -149,6 +163,8 @@ stop
 ```plantuml
 start
 :Embed humanization baseline under measurements.humanization_baseline;
+:Add the author profile under measurements.style_profile (never sent to the LLM);
+:Widen target ranges that exclude the author's own average;
 :Include targets for rhetoric/cadence/epistemic/syntax/repetition;
 :Normalize rewrite_policy clauses + filter priority_order tokens;
 :Normalize lexicon spelling to US baseline (except literal hard avoids);
@@ -170,7 +186,7 @@ participant "Filesystem" as FSYS
 participant "LLM API" as LLM
 
 User -> FS : run -a corpus.zip -o fingerprint.json
-FS -> FSYS : read config.llm.json
+FS -> FSYS : read config.llm.json + config.llm.private.json
 FS -> FSYS : read prompts.json
 FS -> FSYS : read config.tunables.json (optional)
 FS -> FSYS : read lexicon_hints.json (optional)
@@ -189,6 +205,9 @@ FS -> FS : pick excerpts
 FS -> LLM : synthesize fingerprint JSON (retry on transient errors)
 LLM --> FS : fingerprint JSON (maybe repaired)
 FS -> FS : normalize lexicon spelling to US baseline (except literal hard avoids)
+FS -> FSYS : read config.style_metrics.json and config.style_reference.json
+FS -> FS : add author profile, reconcile targets
+note right of FS : --refresh-profile runs only the corpus reading\nand this step, without any LLM call
 FS -> FSYS : write style_fingerprint.json
 FS --> User : done
 @enduml

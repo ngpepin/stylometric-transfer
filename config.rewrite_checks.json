@@ -1,0 +1,22 @@
+{
+  "_comment": "Word lists for the checks after a rewrite. Shared by rewrite_checks.py and MCP-Rust/src/rewrite_checks.rs; keep both copies of this file identical. The checks point a reader to sentences worth a look. They never reject a rewrite. The word lists are English; other languages get the checks for numbers and for dropped or added sentences only.",
+  "english_words": ["the", "of", "and", "to", "a", "in", "is", "that", "for", "it", "with", "as", "was", "on", "are", "this"],
+  "english_share": 0.15,
+  "ignored_words": ["the", "a", "an", "of", "to", "in", "and", "or", "that", "is", "was", "are", "were", "be", "been", "it", "its", "this", "these", "those", "as", "at", "by", "for", "from", "with", "on", "which", "who", "whom", "his", "her", "their", "he", "she", "they", "we", "i", "you", "not", "but", "so", "if", "then", "than", "there", "here", "have", "has", "had", "do", "does", "did", "will", "would", "can", "could", "may", "might", "shall", "should", "into", "over", "under", "out", "up", "down", "no", "one"],
+  "foreign_share": 0.25,
+  "suffixes": ["ing", "ed", "es", "s", "ly"],
+  "numbers": {"zero": "0", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10", "eleven": "11", "twelve": "12", "thirteen": "13", "fourteen": "14", "fifteen": "15", "sixteen": "16", "seventeen": "17", "eighteen": "18", "nineteen": "19", "twenty": "20", "thirty": "30", "forty": "40", "fifty": "50", "sixty": "60", "seventy": "70", "eighty": "80", "ninety": "90"},
+  "negation": ["not", "no", "never", "none", "nothing", "nobody", "neither", "nor", "nowhere", "cannot", "without"],
+  "negation_like": ["only", "lack", "lacks", "lacked", "lacking", "fail", "fails", "failed", "failing", "failure", "unable", "hardly", "scarcely", "barely", "rarely", "seldom", "refuse", "refuses", "refused", "except", "absent", "absence", "avoid", "avoids", "avoided", "impossible", "unless", "vain", "unlike", "deny", "denies", "denied", "missing"],
+  "negation_prefixes": ["un", "in", "im", "ir", "il", "dis", "non"],
+  "certainty": ["may", "might", "could", "perhaps", "possibly", "probably", "maybe", "likely", "seem", "seems", "seemed", "appear", "appears", "appeared", "apparently", "presumably", "suggest", "suggests", "suggested", "roughly", "approximately", "nearly", "almost", "partly", "largely", "mostly"],
+  "certainty_like": ["possible", "impossible", "chance", "risk", "tend", "tends", "tended", "believe", "believes", "believed", "potential", "potentially", "likelihood", "probability", "uncertain", "unclear", "indicate", "indicates", "indicated", "hint", "hints", "looks", "looked"],
+  "ability_verbs": ["not", "see", "hear", "feel", "tell"],
+  "scope_strict": ["all", "every", "each", "always", "everyone", "everything", "everybody", "everywhere", "only", "solely", "exclusively", "some", "many", "most", "few", "several", "sometimes", "often", "rarely", "seldom", "usually", "generally", "typically", "frequently", "occasionally", "mostly", "half"],
+  "scope": {
+    "all": ["all", "every", "each", "always", "everyone", "everything", "everybody", "everywhere", "any", "whole", "entire", "entirely", "both", "throughout"],
+    "only": ["only", "solely", "alone", "just", "merely", "simply", "exclusively", "purely", "sole", "single", "nothing", "but", "except"],
+    "some": ["some", "many", "most", "few", "several", "sometimes", "often", "rarely", "seldom", "usually", "generally", "typically", "frequently", "occasionally", "mostly", "largely", "half", "various", "numerous", "certain", "majority", "part"]
+  },
+  "habits": {"min_words": 250, "min_count": 5, "share_left": 0.5, "vocabulary_width_lost": 3.0, "sentence_variety_left": 0.67}
+}

@@ -7,10 +7,10 @@ The examples target Linux and the existing checkout at `/workspace/Projects/styl
 ## 1. Understand the architecture
 
 ```text
-User -> Hermes Agent -> stylometric-mcp (local stdio subprocess)
+User -> Hermes Agent -> stylometric-mcp (local stdio subprocess, or a shared local service)
  |-- Rust measurements and scoring
  |-- Local JSON fingerprint store
- `-- OpenAI-compatible LLM endpoint
+ `-- OpenAI-compatible LLM endpoint, or your Claude Code sign-in
 ```
 
 Hermes decides when to invoke a tool. The Rust server performs stylometric measurements, manages explicit JSON fingerprints, and orchestrates the rewriting process. Fingerprint synthesis and rewriting use an independently configured LLM endpoint. Rating, similarity and fingerprint retrieval do not require an LLM request.
@@ -52,6 +52,8 @@ To independently launch and health-check a local HTTP server (requires curl and 
 
 The first command performs initialization, ping, tool discovery and an LLM-free rating check, then stops the server it started. The second leaves it running. Existing compatible servers are left untouched. Pass `--config` to run-server.sh to select an absolute configuration path. Hermes and the MCP wrappers start their own stdio subprocesses and do not require this HTTP launcher.
 
+To share one server between Hermes, Claude Code and other clients, install the on-demand service instead: `./install-service.sh`. See [One service for all clients](README.md#one-service-for-all-clients-linux-systemd).
+
 ### Manual build and regression tests
 
 To run the Rust regression suite and build manually:
@@ -71,7 +73,7 @@ Inspect the executable and its tools:
 /workspace/Projects/stylometric-transfer/MCP-Rust/target/release/stylometric-mcp tools
 ```
 
-You should find six tools: `fingerprint`, `apply`, `rate`, `similarity`, `get_fingerprint`, and `parse_humanizer_guidelines`.
+You should find eight tools: `fingerprint`, `refresh_profile`, `apply`, `rate`, `similarity`, `get_fingerprint`, `parse_humanizer_guidelines`, and `get_roster`.
 
 The release executable includes its prompts, tunables, spelling rules, and word lists. It does not require the parent Python application at runtime.
 
@@ -92,7 +94,7 @@ Create `$HOME/.config/stylometric-mcp/config.llm.json` with a text editor. For a
  "base_url": "http://127.0.0.1:11434/v1",
  "model": "qwen3.5:9b-q4_K_M",
  "max_tokens": 6000,
- "max_prompt_tokens": 12000,
+ "max_prompt_tokens": 20000,
  "temperature": 0.4,
  "timeout_seconds": 180,
  "max_retries": 0,
@@ -101,7 +103,7 @@ Create `$HOME/.config/stylometric-mcp/config.llm.json` with a text editor. For a
 }
 ```
 
-The model identifier above matches the embedded configuration in this checkout, but it is not a guarantee that the model is installed locally. Check first:
+The model identifier above is an example and may not be installed locally. The prompt limit must leave room for the whole fingerprint: the starter example needs about 12,500 tokens. The model's context window must hold `max_prompt_tokens` plus `max_tokens`. Always pass this file with `--config`: the executable's built-in defaults contain no API key. Check the available models first:
 
 ```bash
 ollama list
@@ -110,7 +112,7 @@ curl --fail --silent --show-error http://127.0.0.1:11434/v1/models
 
 If Ollama is not running, start it using your normal service manager or run `ollama serve` in a separate terminal. Select an installed model with sufficient context capacity, reliable JSON output and good instruction following. Obtain a model through Ollama if necessary. Local Ollama normally does not require a real API key; the placeholder above is suitable for a typical local setup.
 
-For a hosted OpenAI-compatible provider, replace `base_url`, `model` and `api_key` with that provider's actual settings. The Rust client appends `/chat/completions` to `base_url`, so do not include that suffix in the configured base URL. The server reads credentials from its JSON configuration; it does not automatically inherit Hermes' provider credentials or resolve shell-variable placeholders inside the JSON.
+For a hosted OpenAI-compatible provider, replace `base_url`, `model` and `api_key` with that provider's actual settings. The Rust client appends `/chat/completions` to `base_url`, so do not include that suffix in the configured base URL. To use your Claude plan instead of an API key, see [Claude Code sign-in](README.md#claude-code-sign-in-instead-of-an-endpoint). The server reads credentials from its JSON configuration; it does not automatically inherit Hermes' provider credentials or resolve shell-variable placeholders inside the JSON.
 
 ```bash
 chmod 600 "$HOME/.config/stylometric-mcp/config.llm.json"
@@ -120,7 +122,28 @@ realpath "$HOME/.local/share/stylometric-mcp/fingerprint_store"
 
 Keep these two resolved paths for the registration step. Never paste a real API key into a Hermes chat, tool argument or Git commit. If a hosted model is used, corpus excerpts and draft content may leave your machine. Hermes' conversation model may also receive the tool arguments and returned fingerprints independently of the Rust server's provider.
 
-The example starts with zero transport retries to make initial troubleshooting predictable. `max_tokens` is the requested output limit. `max_prompt_tokens` exists in the Rust configuration but is not yet a reliably enforced prompt budget across all operations. Large inputs can exceed the model's context window; begin with short samples and drafts.
+The example starts with zero transport retries to make initial troubleshooting predictable. `max_tokens` is the requested output limit. `max_prompt_tokens` is the estimated complete-message input budget checked before provider requests; it is not an exact provider tokenizer count. Begin with short samples and adjust both limits to the model's allocated context window.
+
+### Optional: configure a model roster
+
+To make a loaded roster available without enabling it for every rewrite, add these two keys to the existing private LLM configuration (retain the other settings):
+
+```json
+{
+  "roster_file": "roster.json",
+  "roster_enabled": false
+}
+```
+
+Create a sibling `roster.json` containing an ordered list of installed or otherwise authorized provider model IDs. For illustration, replace both example IDs with actual models available through your configured endpoint:
+
+```json
+["model-a", "model-b"]
+```
+
+For separate providers, roster objects can override connection settings and inference parameters; keep these files private (`chmod 600`) and never send credentials as tool arguments. See [Rust configuration](README.md#dynamic-roster-control-through-mcp).
+
+Omitting `roster_enabled` preserves the historical behavior: a configured roster is used by default, and without a roster file rotation is off. Start a new server process after editing provider configuration. Once the server is running, individual rewrite requests can change roster activation, selection, order and seed without restarting or modifying the server's configuration.
 
 ## 4. Test the server without Hermes
 
@@ -132,16 +155,31 @@ printf '%s\n' \
  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
  '{"jsonrpc":"2.0","id":3,"method":"ping"}' \
+ '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_roster","arguments":{}}}' \
  | /workspace/Projects/stylometric-transfer/MCP-Rust/target/release/stylometric-mcp serve --config "$HOME/.config/stylometric-mcp/config.llm.json"
 ```
 
-Expect three JSON response lines, with IDs 1, 2 and 3. Initialization should report `stylometric-mcp`, and `tools/list` should return the six tools. The initialized notification intentionally produces no response. No model invocation is needed.
+Expect four JSON response lines, with IDs 1 through 4. Initialization should report `stylometric-mcp`, and `tools/list` should return the eight tools. `get_roster` returns the base model, current default activation, configured roster and available model IDs, without credentials or endpoint details. The initialized notification intentionally produces no response. No model invocation is needed.
 
 If you run the `serve` command interactively without piping input, the process waits for JSON-RPC messages. That is normal; press Ctrl+C to exit. Do not run it permanently in another terminal for Hermes stdio integration: Hermes will launch its own subprocess.
 
 ## 5. Register the MCP server with Hermes
 
-### Option A: Register using the Hermes CLI (recommended)
+### With the shared service
+
+If you ran `./install-service.sh`, register its address and skip options A and B:
+
+```bash
+hermes mcp add stylometric --url http://127.0.0.1:8791/mcp
+```
+
+```bash
+hermes config set mcp_servers.stylometric.timeout 1800
+```
+
+Answer "n" when Hermes asks about authentication, and accept the eight tools. The second command raises Hermes' limit of 300 seconds for a tool call. The service reads the settings file and the store folder that the installer printed.
+
+### Option A: Register using the Hermes CLI
 
 The installed Hermes CLI supports `mcp add`, `mcp list` and `mcp test`. Register the server under the short, stable name `stylometric`:
 
@@ -152,7 +190,7 @@ hermes mcp add stylometric \
  --args serve --config "$HOME/.config/stylometric-mcp/config.llm.json"
 ```
 
-Keep `--args` last, because Hermes passes the remaining arguments to the subprocess. Complete any tool discovery and selection prompts displayed by Hermes. Allow the six tools if you intend to use the full workflow.
+Keep `--args` last, because Hermes passes the remaining arguments to the subprocess. Complete any tool discovery and selection prompts displayed by Hermes. Allow the eight tools if you intend to use the full workflow.
 
 If `stylometric` is already registered, inspect the existing entry instead of blindly replacing it. Use the manual configuration method below to adjust it as needed.
 
@@ -172,32 +210,35 @@ Merge the following entry into the existing top-level `mcp_servers` mapping. Do 
 
 ```yaml
 mcp_servers:
- stylometric:
- command: /workspace/Projects/stylometric-transfer/MCP-Rust/target/release/stylometric-mcp
- args:
- - serve
- - --config
- - /home/YOUR_USER/.config/stylometric-mcp/config.llm.json
- env:
- STYLOMETRIC_MCP_STORE_DIR: /home/YOUR_USER/.local/share/stylometric-mcp/fingerprint_store
- connect_timeout: 30
- timeout: 600
- tools:
- include:
- - fingerprint
- - apply
- - rate
- - similarity
- - get_fingerprint
- resources: false
- prompts: false
+  stylometric:
+    command: /workspace/Projects/stylometric-transfer/MCP-Rust/target/release/stylometric-mcp
+    args:
+      - serve
+      - --config
+      - /home/YOUR_USER/.config/stylometric-mcp/config.llm.json
+    env:
+      STYLOMETRIC_MCP_STORE_DIR: /home/YOUR_USER/.local/share/stylometric-mcp/fingerprint_store
+    connect_timeout: 30
+    timeout: 600
+    tools:
+      include:
+        - fingerprint
+        - refresh_profile
+        - apply
+        - rate
+        - similarity
+        - get_fingerprint
+        - parse_humanizer_guidelines
+        - get_roster
+      resources: false
+      prompts: false
 ```
 
 Replace the `/home/YOUR_USER` paths with the actual absolute paths from Step 3. Avoid relying on shell expansion of `~` or `$HOME` in the subprocess arguments. The explicit `serve` argument is required by the current binary.
 
 The environment variable fixes the store location regardless of Hermes' working directory. Otherwise stored fingerprints may end up in different directories between runs.
 
-Use stdio for this integration. The Rust server's current HTTP listener is a minimal local JSON-RPC transport, not a complete Streamable HTTP or SSE implementation. It should not be exposed to the public network.
+Options A and B start one server for each Hermes process. The shared service is a local HTTP listener without authentication. Never expose it to a network.
 
 ## 6. Verify Hermes can discover the tools
 
@@ -208,7 +249,7 @@ hermes mcp list
 hermes mcp test stylometric
 ```
 
-The test should connect and discover all six tools. A successful discovery does not by itself prove that the LLM endpoint works or that rewriting is accurate.
+The test should connect and discover all eight tools. A successful discovery does not by itself prove that the LLM endpoint works or that rewriting is accurate.
 
 Start a new Hermes session:
 
@@ -245,7 +286,7 @@ The empty fingerprint is only a connectivity fixture. A score of 1.0 with no com
 
 Choose several representative pieces of your own writing, preferably from a consistent genre. Exclude copied passages, reference lists and text written by other people where practicable. A few substantial samples are more useful than two short sentences; there is no fixed minimum corpus size that guarantees accuracy.
 
-Start with a manageable corpus, since large-fingerprint prompt splitting and merging are not fully ported yet.
+Start with a manageable corpus. A larger one is split into several requests whose results are merged, which takes longer.
 
 In Hermes, paste your samples and use a request like this:
 
@@ -317,7 +358,9 @@ GUID='REPLACE_WITH_ACTUAL_GUID'
 python3 -m json.tool "$HOME/.local/share/stylometric-mcp/fingerprint_store/$GUID.fingerprint.json"
 ```
 
-Keep the fingerprint private if it contains personal excerpts, vocabulary or identifying metadata. Back up both files. The current tool catalogue has no fingerprint enumeration, deletion or update operation, so manage stored files explicitly through an authorized filesystem workflow.
+Keep the fingerprint private if it contains personal excerpts, vocabulary or identifying metadata. Back up both files. The tools do not list, delete or overwrite stored fingerprints, so manage stored files explicitly through an authorized filesystem workflow.
+
+A fingerprint made before the author profile existed can get one without a language model: call `refresh_profile` with its `guid`, the same corpus and `"store": true`, and use the new GUID it returns. [Author profile and style score](README.md#author-profile-and-style-score) explains what changes.
 
 To evolve a style profile, generate a new fingerprint and retain its new GUID alongside the previous one. The GUID remains the most reliable cross-session reference; a chat or agent memory feature is not the fingerprint store.
 
@@ -338,7 +381,7 @@ Arguments:
 }
 ```
 
-Read `compliance.score`, `compliance.deltas`, `compliance.output_measurements` and `style_match_probability.probability` from the result. Compliance is a value between zero and one. The probability is a heuristic logistic transformation adjusted for text length, not a validated authorship probability. Short passages provide weak stylistic evidence. Neither metric measures factual accuracy or semantic equivalence.
+Read `compliance.score`, `compliance.deltas`, `compliance.output_measurements` and `style_match_probability.probability` from the result. Compliance is a value between zero and one. Compare it with `compliance.typical_scores`, which shows what the author's own text and other writers' text usually score at this length. The probability says how well the text fits this author rather than the reference writers; it is no proof of authorship. Short passages like this one provide weak stylistic evidence. Neither metric measures factual accuracy or semantic equivalence.
 
 This operation is deterministic and does not call the server's LLM.
 
@@ -372,13 +415,28 @@ The result contains:
 | `final_markdown` | The actual rewritten document |
 | `deviations` | Reported conflicts or exceptions from the selected rewrite attempts |
 | `postprocess_changes` | Deterministic rule changes and counts |
+| `checks` | Totals of the [checks after a rewrite](../README.md#checks-after-a-rewrite): `sentences_to_compare`, `banned_words_left`, `habits_removed` and `passages_kept`. The details are in `deviations` |
 | `compliance` | Final style score, deltas and measurements |
-| `style_match_probability` | Length-adjusted style-match heuristic |
+| `style_match_probability` | How well the text fits this author rather than the reference writers |
 | `chunks` | Number of input chunks processed |
+| `perplexity` | Effective variation preset |
+| `roster_enabled` | Whether this request enabled roster rotation |
+| `chunk_models` | Assigned model trace, including recovery work; `null` for a chunk with nothing to rewrite |
+| `llm_usage` | Provider-reported usage records when available |
 
-The server rejects malformed model JSON and missing or duplicated protected placeholders. Its meaning-preservation checks are not comprehensive: always review the original and rewritten text for semantic drift, especially numbers, technical terms, citations, code and contractual language.
+Code, front matter, HTML, math, block quotations, references, citations and quotations are hidden from the model and restored verbatim. The server repairs or rejects malformed model JSON and rejects missing, duplicated or invented placeholders, telling the model why on the next attempt. A chunk that still fails keeps its original text and is listed as an `apply.chunk` deviation; if every chunk fails, the call returns an error. Its meaning-preservation checks are not comprehensive: always review the original and rewritten text for semantic drift, especially numbers, technical terms, citations, code and contractual language.
 
-The `max_retries` tool argument controls style retries per rewrite chunk, independently of the LLM connection configuration's `max_retries`, which controls transient network/provider retries per model request. Set both conservatively during development.
+The `max_retries` tool argument controls style retries; the LLM connection configuration's `max_retries` controls transport retry limits. Rewriting also enforces a shared run-wide allowance for extra attempts. Set both conservatively during development.
+
+### Optional: choose a roster dynamically
+
+Ask Hermes to call `get_roster` with `{}` first, then select the exact returned model IDs. For example, if the server returns the IDs `model-a` and `model-b`, add the following arguments to the existing `apply` request:
+
+```json
+{"roster_enabled": true, "roster": ["model-b", "model-a"], "roster_seed": 42}
+```
+
+Omit `roster_seed` for ordered round-robin rotation. Seed zero is also deterministic for roster rotation (unlike `variance_seed: 0`, which requests fresh randomness). Omit the model list to use all configured roster entries, or send `{"roster_enabled": false}` with no roster or seed to force the base model. Unsupported models and contradictory arguments are errors. A subsequent request with no roster arguments returns to the server default. Inspect `roster_enabled`, `chunk_models` and the `llm_provenance` deviation to verify routing. Each chunk's assigned model persists through its retries and recovery splits.
 
 ## 11. Re-rate and review the result
 
@@ -435,13 +493,13 @@ For a production workflow, use a stable fingerprint GUID rather than asking Herm
 ## 14. Performance and timeouts
 
 - Build in release mode. The debug executable is not representative of deployed performance.
-- Keep the server on the same host as Hermes when possible and prefer stdio over the experimental HTTP listener.
+- Keep the server on the same host as Hermes.
 - Reuse fingerprints by GUID rather than repeatedly transmitting the full JSON object or regenerating it.
 - Start with modest inputs. Large prompts, model context limits, output limits and paragraph-based chunking can constrain reliability.
 - Rating, similarity and retrieval are local operations. Model inference generally dominates fingerprint and rewrite latency.
 - Budget for multiple sequential LLM requests when applying a fingerprint to multiple chunks. A single request may take up to the configured LLM timeout, with additional time for retries and backoff.
 - Increase Hermes' per-server tool-call timeout if it expires before the Rust server completes. Set `timeout: 600` (seconds) inside the `stylometric` server entry as shown in Step 5. The installed Hermes version defaults to 300 seconds. `connect_timeout: 30` separately controls initial discovery. For long documents, increase the execution timeout based on chunk count and retry budgets.
-- The current stdio server handles requests sequentially. Do not assume parallel calls to a single instance will improve throughput.
+- One stdio server runs one model-backed call (`fingerprint`, `apply`, `parse_humanizer_guidelines`) at a time; further ones wait. Local calls such as `rate` and `get_roster` are answered meanwhile. Clients that support MCP cancellation can stop a run: at once with the Claude Code provider, before the next model call with an HTTP provider, and clients that send a progress token receive progress per chunk.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for existing deterministic-path measurements. Those benchmarks are not a prediction of end-to-end Hermes latency or LLM quality.
 
@@ -457,12 +515,16 @@ See [BENCHMARKS.md](BENCHMARKS.md) for existing deterministic-path measurements.
 | Fingerprint or apply returns a connection error | Check the LLM service, endpoint URL, installed model, network access and credentials. |
 | `401` or `403` from LLM | Correct the server's own API key or provider permissions. Hermes credentials do not automatically configure it. |
 | `429`, provider errors or timeouts | Reduce concurrency and input size, inspect provider limits, and tune the Rust request and Hermes tool-call timeouts. |
+| `no chunk could be rewritten` | The message ends with the last underlying error. Fix that cause; no output was produced. |
+| Answer was cut off | The model reached `max_tokens`. Chunks are split and retried automatically; for fingerprints, raise `max_tokens` or disable reasoning with `think: false`. |
 | Invalid rewrite JSON | Try a model with better structured-output reliability; reduce input size or adjust the output limit. Do not accept raw output as a successful rewrite. |
 | Protected placeholder error | Review the original for complex citations or quotations, retry a smaller section, or select a more reliable model. Do not remove protected content just to force success. |
 | GUID cannot be found | Use the exact returned GUID, ensure the fingerprint was stored, and verify that both sessions use the same `STYLOMETRIC_MCP_STORE_DIR`. |
+| Hermes reports `SETUP NEEDED` or "The LLM settings are not set up yet" | A setting is missing or still holds template text. The message names it and the file to edit. Fill it in, then reload the server connection. |
 | Rating succeeds but fingerprint creation fails | Rating is LLM-free; fingerprint synthesis requires a functioning model endpoint unless scaffold fallback is explicitly allowed. |
-| Unusually high score for an empty profile | Missing comparison data may yield a default score of 1.0. Use a substantive fingerprint and inspect the measurements. |
-| Rebuild does not affect Hermes | Restart or reload the server connection so Hermes launches the newly built executable. |
+| Unusually high score for an empty profile | Missing comparison data may yield a default score of 1.0. `rate` adds a `warning` when the fingerprint has no measurements. Use a substantive fingerprint and inspect the measurements. |
+| Rebuild does not affect Hermes | Restart or reload the server connection so Hermes launches the newly built executable. With the shared service, run `./install-service.sh` again. |
+| "The local model was not loaded" | The message names the GPU memory that is needed and free. Close programs that use the GPU, or change `min_free_vram_mib` under [`local_server`](README.md#loading-a-local-model-on-demand). |
 
 Useful diagnostic commands:
 
@@ -509,7 +571,7 @@ Removing a Hermes connection is not the same as deleting its fingerprint store. 
 
 The Rust release executable, its regression suite and standalone JSON-RPC stdio exchange have been verified in this checkout. The locally installed Hermes CLI reports version `v0.23.4+298.g8545fee` and supports the registration and connection-test commands described here. At the time this walkthrough was prepared, native Hermes discovery and a live end-to-end LLM rewrite had not yet been validated together. Complete Steps 6–11 to establish that your actual installation, chosen model and corpus work together.
 
-Known Rust limitations include incomplete Python feature parity, fingerprint prompt batching/merging, rolling rewrite summaries, and complete Streamable HTTP conformance. A successful MCP handshake does not resolve those limitations.
+Known Rust limitations are incomplete Python feature parity and incomplete Streamable HTTP conformance. A successful MCP handshake does not resolve them.
 
 Project documentation:
 

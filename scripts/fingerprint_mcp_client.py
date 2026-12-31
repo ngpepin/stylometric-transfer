@@ -21,6 +21,14 @@ import webbrowser
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from common import (  # noqa: E402
+    LLM_CONFIG_FILENAME,
+    LLM_ROSTER_FILENAME,
+    config_available,
+    private_config_path,
+    read_config_json,
+)
+
 LEVELS = ('default', 'low', 'medium', 'high', 'extreme')
 LOCALES = ('none', 'canadian', 'australian', 'british', 'us')
 
@@ -31,7 +39,7 @@ def status(message):
 
 def resolve_config(name):
     local = Path.cwd() / name
-    return local if local.exists() else ROOT / name
+    return local if config_available(local) else ROOT / name
 
 
 def read_json(path):
@@ -180,7 +188,8 @@ def cached_guideline_rules(client, reference, raw, config, debug):
     # Cache successful parses and time-limited regex fallbacks separately by source.
     # Include the parser template and provider identity in the cache key.
     template = (ROOT / 'MCP-Rust/resources/prompts.json').read_bytes()
-    identity = json.dumps([config.get('base_url'), config.get('model'), config.get('think'), config.get('max_tokens'), config.get('max_prompt_tokens')]).encode()
+    connection = 'claude_code' if config.get('provider') == 'claude_code' else config.get('base_url')
+    identity = json.dumps([connection, config.get('model'), config.get('think'), config.get('max_tokens'), config.get('max_prompt_tokens')]).encode()
     key = hashlib.sha256(b'mcp-guidelines-v2\0' + raw.encode() + template + identity).hexdigest()
     cache = ROOT / 'humanizer_rules.mcp.cache.json'
     try:
@@ -297,23 +306,28 @@ def run_apply(argv):
         raise ValueError('Fingerprint must be a JSON object')
     markdown = args.inp.read_text(encoding='utf-8')
     status(f"Loaded input: {len(markdown.split())} words, {len(markdown.encode('utf-8'))} bytes")
-    config_path = args.config or resolve_config('config.llm.json')
-    config = read_json(config_path)
+    config_path = args.config or resolve_config(LLM_CONFIG_FILENAME)
+    # Checked here so that the message names the user's file, not the temporary copy.
+    base_settings = reference.load_config(config_path)
+    config = read_config_json(config_path)
     roster_seed = None
     roster_suffix = ''
     if args.roster is not None:
         roster_seed = reference.parse_roster_seed(args.roster)
         roster_suffix = '_roster' + (str(roster_seed) if roster_seed is not None else '')
-        config['roster_file'] = str(resolve_config('config.llm.roster.json').resolve())
+        roster_path = resolve_config(LLM_ROSTER_FILENAME).resolve()
+        reference.load_llm_roster(roster_path, base_settings)
+        config['roster_file'] = str(roster_path)
     else:
         config.pop('roster_file', None)
     if args.max_prompt_tokens is not None:
         config['max_prompt_tokens'] = args.max_prompt_tokens
     out = args.out or args.inp.with_suffix(args.inp.suffix + f'.styled{roster_suffix}.md')
     report = out.with_suffix(out.suffix + '.deviations.json')
-    if out.resolve() in (args.inp.resolve(), fp_path.resolve(), config_path.resolve()) or report.resolve() in (args.inp.resolve(), fp_path.resolve(), config_path.resolve()):
+    inputs = {path.resolve() for path in (args.inp, fp_path, config_path, private_config_path(config_path)) if path}
+    if out.resolve() in inputs or report.resolve() in inputs:
         raise ValueError('Output artifacts must not overwrite input files or configuration')
-    payload = {'fingerprint': fingerprint, 'markdown': markdown}
+    payload = {'fingerprint': fingerprint, 'markdown': markdown, 'roster_enabled': args.roster is not None}
     for key, value in (('person', args.person), ('fiction', args.fiction), ('author_name', args.author_name), ('perplexity', args.perplexity), ('variance_seed', abs(args.seed) if args.seed is not None else None), ('roster_seed', abs(roster_seed) if roster_seed is not None else None), ('max_retries', 0 if args.no_style_retry else args.max_style_retries)):
         if value is not None:
             payload[key] = value
@@ -322,7 +336,7 @@ def run_apply(argv):
     with tempfile.TemporaryDirectory(prefix='stylometric-mcp-') as directory:
         runtime_config = Path(directory) / 'config.llm.json'
         if args.roster is not None and args.max_prompt_tokens is not None:
-            roster = read_json(Path(config['roster_file']))
+            roster = read_config_json(Path(config['roster_file']))
             entries = roster.get('roster') if isinstance(roster, dict) else roster
             entries = [dict(entry, max_prompt_tokens=args.max_prompt_tokens) if isinstance(entry, dict) else {'model': entry, 'max_prompt_tokens': args.max_prompt_tokens} if isinstance(entry, str) else entry for entry in entries]
             roster_path = Path(directory) / 'roster.json'
@@ -363,11 +377,21 @@ def run_apply(argv):
             metrics[label] = measured
             status(f'{label} humanization score: {measured.get("aggregate_score_100", "n/a")}')
         deviations.append({'rule_or_field': 'humanization_metrics', 'metrics': metrics})
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(final, encoding='utf-8')
     report.write_text(json.dumps(deviations, ensure_ascii=False, indent=2), encoding='utf-8')
     status(f'Wrote Markdown: {out}')
     status(f'Wrote deviations: {report}')
     status(f'Style compliance: {result.get("compliance", {}).get("score", "n/a")}')
+    checks = result.get('checks') or {}
+    if checks.get('sentences_to_compare'):
+        status(f"Sentences to compare with the source: {checks['sentences_to_compare']}; see meaning_check in the deviations")
+    if checks.get('banned_words_left'):
+        status(f"Banned words left: {', '.join(checks['banned_words_left'])}")
+    if checks.get('habits_removed'):
+        status(f"Mostly removed: {', '.join(name.replace('_', ' ') for name in checks['habits_removed'])}")
+    if checks.get('passages_kept'):
+        status(f"Passages kept as they were: {checks['passages_kept']}")
     if args.verbose:
         status(f'Chunks: {result.get("chunks", "n/a")}; input/output words: {len(markdown.split())}/{len(final.split())}')
     if any(item.get('rule_or_field') == 'apply.chunk' for item in result['deviations'] if isinstance(item, dict)):
@@ -405,6 +429,7 @@ def run_show(argv):
     out = args.out or Path.cwd() / f'{fingerprint.get("profile_id", "fingerprint")}_dashboard.html'
     if out.resolve() == args.fingerprint.resolve():
         raise ValueError('Dashboard output must not overwrite the fingerprint')
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(viewer.render_dashboard(fingerprint, args.fingerprint, viewer.load_tunables()), encoding='utf-8')
     print(f'Wrote dashboard to: {out}')
     status(f"Dashboard written: {out.stat().st_size} bytes")

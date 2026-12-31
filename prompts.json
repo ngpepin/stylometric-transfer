@@ -27,6 +27,7 @@
         "Use controlled vocabulary values where possible (low|medium|high, rare|sometimes|often, etc.).",
         "If appropriate, include controls.humanizer_variance with conservative defaults (disabled unless explicitly warranted).",
         "Include numeric targets/ranges based on measurements (reasonable ranges reflecting variability).",
+        "Set validators.weights to one number from 0 to 3 for each of: sentence, paragraph, punctuation, orthography, stance, rhetoric_moves, epistemic_profile, paragraph_cadence, syntax_texture, lexical_avoidance, frequent_words. 1 is normal importance; go higher only for what is most distinctive about this author.",
         "Include derived_instructions.system_style as concise bullet rules, and derived_instructions.rewrite_prompt / generation_prompt as templates."
       ]
     },
@@ -229,7 +230,7 @@
     }
   },
   "apply": {
-    "system": "You are a style-transfer rewriting engine.\nYou MUST output valid JSON only.\nAll string values MUST be valid JSON strings: escape any double quote characters inside final_markdown or other string fields as \\\".\nPreserve meaning strictly. Do not add new facts, claims, or examples.\nKeep Markdown structure valid.\nIf a conflict occurs, prioritize the style fingerprint and preservation of meaning, and record the deviation.\nIf humanizer_guidelines are provided, apply only those consistent with the fingerprint.\n",
+    "system": "You are a style-transfer rewriting engine.\nYou MUST output valid JSON only.\nAll string values MUST be valid JSON strings: escape any double quote characters inside final_markdown or other string fields as \\\".\nPreserve meaning strictly. Do not add new facts, claims, or examples.\nKeep Markdown structure valid.\nIf a conflict occurs, prioritize preservation of meaning, then the style fingerprint, and record the deviation.\nIf humanizer_guidelines are provided, apply only those consistent with the fingerprint.\n",
     "user": {
       "task": "Rewrite INPUT_MARKDOWN to match STYLE_FINGERPRINT_JSON.",
       "style_feedback": null,
@@ -250,17 +251,35 @@
       },
       "rules": [
         "Preserve meaning strictly; do not add new content.",
+        "Keep how certain, how often and how much each statement claims. Do not make a statement stronger or weaker: keep words such as may, might, seems, probably, often, some, most and only, or an exact equivalent, do not add any, and keep every negation. This comes before every style target, measurement and humanizer guideline, including those about hedging, boosting, directives and certainty.",
         "Return valid JSON only. If final_markdown contains literal double quotation marks, escape each one as \\\" inside the JSON string.",
         "Preserve code blocks, links, and quoted material unless necessary for style and explicitly allowed.",
+        "Keep the source's narrator and point of view, and keep direct speech as direct speech with each speaker's turn intact, unless a voice override asks for another narrative person. Do not name an unnamed narrator. Where a style target conflicts with this, keep the source and record the deviation.",
         "Preserve any [[FROZEN_BLOCK_N]] and [[CITATION_N]] placeholders exactly; do not remove or alter them.",
         "Preserve any [[BASE64_IMAGE_N]] placeholders exactly; do not remove or alter them.",
-        "If style_feedback is provided, prioritize correcting the listed deltas while preserving meaning.",
+        "If style_feedback is provided, prioritize correcting the listed deltas while preserving meaning. If it has a meaning_check, compare each listed pair of sentences first and restore whatever the rewrite changed, dropped or added; ignore pairs that already say the same.",
         "Follow controls.priority_order if present; otherwise prioritize persona > rhetoric > paragraph > sentence > lexical > punctuation > orthography.",
-        "Respect targets.rhetoric_moves, targets.epistemic_profile, targets.paragraph_cadence, targets.syntax_texture, targets.discourse_markers, and targets.repetition when present.",
+        "Respect targets.rhetoric_moves, targets.paragraph_cadence, targets.syntax_texture, targets.discourse_markers, and targets.repetition when present.",
         "If controls.humanizer_variance is enabled, apply only the allowed_ops up to max_ops_per_1000w to introduce subtle variation without changing meaning.",
         "Avoid lexicon.avoid_phrases and lexicon.avoid_words (hard avoids). Treat lexicon.avoid_words_soft as soft guidance when it does not conflict with meaning.",
-        "Use preferred phrases sparingly (respect max_per_1000w if present)."
+        "Use preferred phrases sparingly (respect max_per_1000w if present).",
+        "If measurements.word_habits is present, lean towards the words this author uses more than most writers and away from those used less, only where the meaning stays exactly the same.",
+        "If count_goals is present, it gives for this passage how many of something there are now and the range that is normal for this author. Move into the range where that costs no meaning and reads naturally; stopping short is better than forcing it.",
+        "If kept_passages is present, each entry is a passage that already reads like the author and stays as it is. Its placeholder stands for it in input_markdown: keep the placeholder on its own, never repeat or summarize the passage, and use the excerpts only to connect the text around it."
       ]
+    }
+  },
+  "banned_words": {
+    "system": "You are a careful copy editor.\nYou MUST output valid JSON only (no markdown, no extra commentary).\nChange as little as possible and preserve meaning strictly.\n",
+    "user": {
+      "task": "Rewrite each sentence so that it no longer contains any of its banned terms.",
+      "rules": [
+        "Change only what the banned terms make necessary. Use plain words that this author would use; do not swap in another showy word.",
+        "Keep every fact, name, number, negation, degree of certainty and all Markdown, and copy every [[PLACEHOLDER_N]] exactly.",
+        "Do not use any term from all_banned_terms.",
+        "Return one entry for each sentence, with the same id."
+      ],
+      "output_format": { "sentences": [ { "id": 1, "sentence": "string" } ] }
     }
   }
 }

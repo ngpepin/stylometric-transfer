@@ -1,13 +1,71 @@
-//! OpenAI-compatible chat client with retry/backoff.
+//! Model client with retry/backoff: OpenAI-compatible HTTP, or the operator's
+//! Claude Code sign-in through [`crate::claude_code`].
 
+use crate::control::RunControl;
+use crate::settings;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-/// Minimal OpenAI-compatible configuration container.
+/// Prefix of the error raised locally when a prompt does not fit its budget.
+pub const PROMPT_TOO_LARGE: &str = "LLM prompt exceeds max_prompt_tokens";
+/// Prefix of the error raised when generation stopped at the output limit.
+pub const OUTPUT_TRUNCATED: &str = "LLM output truncated at max_tokens";
+
+/// Statuses worth repeating: timeouts, rate limits and server failures, but not
+/// 507, which says that the server has no room, such as GPU memory for the model.
+fn is_retryable_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500..=506 | 508..=599)
+}
+
+/// True when repeating the identical request cannot succeed.
+pub fn is_permanent_error(error: &str) -> bool {
+    error.starts_with(PROMPT_TOO_LARGE)
+        || error.starts_with(OUTPUT_TRUNCATED)
+        || settings::is_setup_error(error)
+        || error.starts_with(crate::claude_code::UNAVAILABLE)
+        || error.starts_with(crate::claude_code::REFUSED)
+        || error.starts_with(crate::local_model::UNAVAILABLE)
+        || error
+            .strip_prefix("LLM call failed (")
+            .and_then(|rest| rest.split(')').next())
+            .and_then(|status| status.parse::<u16>().ok())
+            .is_some_and(|status| status >= 400 && !is_retryable_status(status))
+}
+
+/// How requests reach the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Provider {
+    #[default]
+    OpenAiCompatible,
+    ClaudeCode,
+}
+
+impl Provider {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "openai_compatible",
+            Self::ClaudeCode => "claude_code",
+        }
+    }
+
+    fn parse(name: &str) -> Result<Self, String> {
+        [Self::OpenAiCompatible, Self::ClaudeCode]
+            .into_iter()
+            .find(|provider| provider.name() == name.trim().to_ascii_lowercase())
+            .ok_or_else(|| format!("unknown provider {name:?}: use \"openai_compatible\" or \"claude_code\""))
+    }
+}
+
+/// Model connection and request settings.
 #[derive(Debug, Clone)]
 pub struct LlmConfig {
+    pub provider: Provider,
+    /// Name or absolute path of the `claude` executable; blank finds it.
+    pub claude_command: String,
     pub api_key: String,
     pub base_url: String,
+    /// How to load the model behind `base_url` on this machine when it is needed.
+    pub local_server: Option<crate::local_model::LocalServer>,
     pub model: String,
     /// Maximum generated tokens requested from the provider.
     pub max_tokens: u64,
@@ -23,19 +81,26 @@ pub struct LlmConfig {
     pub extra_headers: Vec<(String, String)>,
     /// Resolved operator-owned model roster, including per-provider connection settings.
     pub providers: Vec<LlmConfig>,
+    /// Optional operator default; absent preserves roster_file's historical opt-in.
+    pub roster_enabled: Option<bool>,
     /// Optional provider-specific thinking flag; omitted from requests when unset.
     pub think: Option<bool>,
     /// Optional reasoning effort level (e.g., "low", "medium", "high", "xhigh"); sent when thinking is enabled.
     pub reasoning_effort: Option<String>,
  /// Optional structured output constraint for the current request.
  pub response_format: Option<Value>,
+    /// What the user still has to fill in before requests can be sent.
+    pub setup_problem: Option<String>,
 }
 
 impl Default for LlmConfig {
     fn default() -> Self {
         Self {
+            provider: Provider::default(),
+            claude_command: String::new(),
             api_key: String::new(),
             base_url: "http://localhost:4045/v1".to_string(),
+            local_server: None,
             model: "gpt-4o-mini".to_string(),
             max_tokens: 6000,
             temperature: 0.2,
@@ -46,20 +111,23 @@ impl Default for LlmConfig {
             backoff_max_seconds: 20.0,
             extra_headers: Vec::new(),
             providers: Vec::new(),
+            roster_enabled: None,
             think: None,
             reasoning_effort: None,
  response_format: None,
+            setup_problem: None,
         }
     }
 }
 impl LlmConfig {
-    /// Load configuration from a JSON file (same shape as `config.llm.json`).
+    /// Load `config.llm.json`, with `config.llm.private.json` beside it on top.
+    ///
+    /// Settings that are not filled in are recorded instead of rejected, so that a
+    /// server can still start and tell its client what is missing.
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
-        let raw = std::fs::read_to_string(path)
-            .map_err(|e| format!("cannot read config {}: {e}", path.display()))?;
-        let mut config = Self::parse(&raw)
-            .map_err(|e| format!("invalid config JSON {}: {e}", path.display()))?;
-        let data: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let data = settings::read(path)?;
+        let mut config = Self::checked(&data, |problems| settings::message(problems, Some(path)))
+            .map_err(|e| format!("invalid config {}: {e}", path.display()))?;
         if let Some(file) = data.get("roster_file").and_then(Value::as_str) {
             let roster_path = path
                 .parent()
@@ -70,11 +138,54 @@ impl LlmConfig {
         Ok(config)
     }
 
+    /// Parse settings, recording an explanation when required ones are not filled in.
+    fn checked(data: &Value, explain: impl Fn(&[String]) -> String) -> Result<Self, String> {
+        if !data.is_object() {
+            return Err("the settings must be a JSON object".into());
+        }
+        let problems = settings::connection_problems(data);
+        if problems.is_empty() {
+            return Self::parse(&data.to_string());
+        }
+        let mut data = data.clone();
+        if data["model"].as_str().is_none() {
+            data["model"] = json!("");
+        }
+        let mut config = Self::parse(&data.to_string())?;
+        config.setup_problem = Some(explain(&problems));
+        Ok(config)
+    }
+
+    /// Fail with instructions when the user has not filled in these settings.
+    pub fn require_ready(&self) -> Result<(), String> {
+        self.setup_problem.clone().map_or(Ok(()), Err)
+    }
+
+    /// Like `require_ready`, for the roster as well.
+    pub fn require_all_ready(&self) -> Result<(), String> {
+        std::iter::once(self).chain(&self.providers).try_for_each(Self::require_ready)
+    }
+
     /// Parse configuration from a JSON string (same shape as `config.llm.json`).
     pub fn parse(raw: &str) -> Result<Self, String> {
         let data: Value =
             serde_json::from_str(raw).map_err(|e| format!("invalid config JSON: {e}"))?;
         let mut cfg = LlmConfig::default();
+        if let Some(value) = data.get("roster_enabled") {
+            cfg.roster_enabled = Some(value.as_bool().ok_or("roster_enabled must be a boolean")?);
+        }
+        match data.get("provider") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(name)) if name.trim().is_empty() => {}
+            Some(Value::String(name)) => cfg.provider = Provider::parse(name)?,
+            Some(_) => return Err("provider must be a string".into()),
+        }
+        if let Some(command) = data.get("claude_command").and_then(Value::as_str) {
+            cfg.claude_command = command.trim().to_string();
+        }
+        if cfg.provider == Provider::ClaudeCode && data.get("model").and_then(Value::as_str).is_none() {
+            return Err("model is required with provider claude_code".into());
+        }
         cfg.think = match data.get("think") {
             Some(Value::Bool(flag)) => Some(*flag),
             Some(Value::String(flag)) => match flag.trim().to_ascii_lowercase().as_str() {
@@ -95,6 +206,13 @@ impl LlmConfig {
         }
         if let Some(v) = data.get("base_url").and_then(Value::as_str) {
             cfg.base_url = v.trim_end_matches('/').to_string();
+        }
+        if cfg.provider == Provider::ClaudeCode {
+            // Leftovers from the settings template or from an earlier HTTP setup.
+            cfg.api_key.clear();
+            cfg.base_url.clear();
+        } else {
+            cfg.local_server = crate::local_model::LocalServer::parse(data.get("local_server"), &cfg.base_url)?;
         }
         if let Some(v) = data.get("model").and_then(Value::as_str) {
             cfg.model = v.to_string();
@@ -131,16 +249,53 @@ impl LlmConfig {
         Ok(cfg)
     }
 
-    /// Embedded default configuration: a copy of the Python `config.llm.json`
-    /// with the API key left blank, compiled into the binary.
+    /// Settings compiled into the binary: the builder's own, without credentials.
     pub fn embedded_default() -> Self {
-        Self::parse(crate::resources::LLM_CONFIG_JSON)
-            .expect("embedded resources/config.llm.json is valid JSON")
+        let data = serde_json::from_str(crate::resources::LLM_CONFIG_JSON)
+            .expect("embedded resources/config.llm.json is valid JSON");
+        Self::checked(&data, |problems| settings::message(problems, None))
+            .expect("embedded resources/config.llm.json holds valid settings")
+    }
+
+    /// Temperature to record for a request: null when the provider has none.
+    pub fn recorded_temperature(&self, temperature: f64) -> Value {
+        match self.provider {
+            Provider::ClaudeCode => Value::Null,
+            Provider::OpenAiCompatible => json!(temperature),
+        }
     }
 
     /// Temperature scaled by a perplexity-profile multiplier, clamped to sane bounds.
     pub fn scaled_temperature(&self, multiplier: f64) -> f64 {
         (self.temperature * multiplier).clamp(0.0, 2.0)
+    }
+
+    /// Loading a roster file historically enabled rotation by default.
+    pub fn default_roster_enabled(&self) -> bool {
+        self.roster_enabled.unwrap_or(!self.providers.is_empty())
+    }
+
+    /// Resolve the roster for one apply call without mutating server state.
+    pub fn resolve_apply_roster(
+        &self,
+        enabled: Option<bool>,
+        models: &[String],
+        seed: Option<u64>,
+    ) -> Result<(bool, Vec<Self>), String> {
+        let explicit_selection = !models.is_empty() || seed.is_some();
+        let enabled = enabled.unwrap_or(explicit_selection || self.default_roster_enabled());
+        if !enabled {
+            if explicit_selection {
+                return Err("roster_enabled=false conflicts with roster or roster_seed".into());
+            }
+            let mut base = self.clone();
+            base.providers.clear();
+            return Ok((false, vec![base]));
+        }
+        if models.is_empty() && self.providers.is_empty() {
+            return Err("roster is enabled but no providers are configured; configure roster_file or select an allowed model".into());
+        }
+        Ok((true, self.model_roster(models)?))
     }
 
     /// Resolve a caller-supplied model roster against the server configuration.
@@ -172,20 +327,27 @@ impl LlmConfig {
 
     /// Operator-owned roster; never accept endpoint credentials through MCP arguments.
     pub fn load_roster(&self, path: &std::path::Path) -> Result<Vec<Self>, String> {
-        let raw = std::fs::read_to_string(path)
-            .map_err(|e| format!("cannot read roster {}: {e}", path.display()))?;
-        let value: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let value = settings::read(path)?;
         let entries = value
             .as_array()
             .or_else(|| value.get("roster").and_then(Value::as_array))
             .ok_or("roster must be an array")?;
         let mut result = Vec::new();
         // Begin with inherited connection settings, then overlay each roster entry.
-        for entry in entries {
-            let mut data = json!({"api_key":self.api_key,"base_url":self.base_url,"model":self.model,"max_tokens":self.max_tokens,"max_prompt_tokens":self.max_prompt_tokens,"temperature":self.temperature,"timeout_seconds":self.timeout_seconds,"max_retries":self.max_retries,"backoff_base_seconds":self.backoff_base_seconds,"backoff_max_seconds":self.backoff_max_seconds,"think":self.think,"reasoning_effort":self.reasoning_effort,"extra_headers":self.extra_headers.iter().cloned().collect::<std::collections::BTreeMap<_,_>>()});
+        for (index, entry) in entries.iter().enumerate() {
+            let mut data = json!({"provider":self.provider.name(),"claude_command":self.claude_command,"api_key":self.api_key,"base_url":self.base_url,"model":self.model,"max_tokens":self.max_tokens,"max_prompt_tokens":self.max_prompt_tokens,"temperature":self.temperature,"timeout_seconds":self.timeout_seconds,"max_retries":self.max_retries,"backoff_base_seconds":self.backoff_base_seconds,"backoff_max_seconds":self.backoff_max_seconds,"think":self.think,"reasoning_effort":self.reasoning_effort,"local_server":self.local_server.as_ref().map(|server| server.to_json()),"extra_headers":self.extra_headers.iter().cloned().collect::<std::collections::BTreeMap<_,_>>()});
             if let Some(model) = entry.as_str() {
                 data["model"] = json!(model);
             } else if let Some(overrides) = entry.as_object() {
+                let given = |key: &str| overrides.get(key).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+                if given("base_url") && !given("provider") {
+                    // An entry that names its own endpoint is meant to be used over HTTP.
+                    data["provider"] = json!(Provider::OpenAiCompatible.name());
+                }
+                if given("base_url") && overrides["base_url"] != data["base_url"] {
+                    // The inherited program serves another address.
+                    data["local_server"] = Value::Null;
+                }
                 for (key, value) in overrides {
                     if key == "extra_headers" {
                         if let Some(headers) = value.as_object() {
@@ -197,7 +359,7 @@ impl LlmConfig {
                         // Blank or null overrides keep the inherited default behaviour.
                         let blank = value.is_null()
                             || value.as_str().map(|s| s.trim().is_empty()).unwrap_or(false);
-                        if matches!(key.as_str(), "think" | "reasoning_effort") && blank {
+                        if matches!(key.as_str(), "think" | "reasoning_effort" | "provider") && blank {
                             continue;
                         }
                         data[key] = value.clone();
@@ -239,10 +401,14 @@ impl LlmConfig {
             if !effort_valid {
                 return Err("invalid roster field: reasoning_effort (expected a string)".into());
             }
-            let config = Self::parse(&data.to_string())?;
-            if config.model.trim().is_empty() {
+            if data["model"].as_str().is_some_and(|model| model.trim().is_empty()) {
                 return Err("empty roster model".into());
             }
+            let config = Self::checked(&data, |problems| {
+                let problems: Vec<String> =
+                    problems.iter().map(|text| format!("entry {}: {text}", index + 1)).collect();
+                settings::roster_message(&problems, path)
+            })?;
             validate_config(&config)?;
             result.push(config);
         }
@@ -286,6 +452,8 @@ pub struct Completion {
     pub content: String,
     pub usage: Option<Value>,
     pub model: Option<String>,
+    /// Generation stopped at the output limit, so `content` is incomplete.
+    pub truncated: bool,
 }
 
 /// Bound diagnostic response excerpts by Unicode characters rather than byte offsets.
@@ -295,6 +463,34 @@ fn truncate(s: &str, max: usize) -> String {
     }
     s.chars().take(max).collect()
 }
+
+/// Remove credentials and the endpoint from text that may reach a report.
+///
+/// Provider error bodies and transport errors can echo the request, and
+/// deviations are returned to MCP clients.
+fn redact(text: &str, cfg: &LlmConfig) -> String {
+    // A provider usually repeats the credential without its `Bearer` scheme.
+    let headers = cfg.extra_headers.iter().flat_map(|(_, value)| {
+        let value = value.trim();
+        [Some(value), value.split_once(' ').map(|(_, credential)| credential.trim())]
+    });
+    let mut out = text.to_string();
+    for secret in std::iter::once(Some(cfg.api_key.trim())).chain(headers).flatten() {
+        // Very short values are placeholders and would match ordinary text.
+        if secret.len() >= 6 {
+            out = out.replace(secret, "[redacted]");
+        }
+    }
+    let base = cfg.base_url.trim_end_matches('/');
+    out = out.replace(base, "[endpoint]");
+    let host = base.split_once("://").map_or(base, |(_, rest)| rest);
+    let host = host.split('/').next().unwrap_or(host);
+    if host.len() >= 6 {
+        out = out.replace(host, "[endpoint]");
+    }
+    out
+}
+
 /// Cached `ureq` agents keyed by timeout, so repeated calls reuse connections.
 static AGENT_CACHE: once_cell::sync::Lazy<
     std::sync::Mutex<std::collections::BTreeMap<u64, ureq::Agent>>,
@@ -331,8 +527,11 @@ pub fn validate_config(cfg: &LlmConfig) -> Result<(), String> {
         || cfg.backoff_base_seconds < 0.0 || cfg.backoff_max_seconds < cfg.backoff_base_seconds {
         return Err("backoff bounds are inconsistent".into());
     }
-    if cfg.base_url.trim().is_empty() {
-        return Err("base_url must not be empty".into());
+    match cfg.provider {
+        Provider::ClaudeCode => crate::claude_code::validate(cfg)?,
+        // Settings that are not filled in carry their own explanation.
+        Provider::OpenAiCompatible if cfg.setup_problem.is_none() && cfg.base_url.trim().is_empty() => return Err("base_url must not be empty".into()),
+        Provider::OpenAiCompatible => {}
     }
     if cfg.max_retries > 100 {
         return Err("max_retries must not exceed 100".into());
@@ -348,10 +547,14 @@ pub fn validate_config(cfg: &LlmConfig) -> Result<(), String> {
 #[derive(Debug)]
 pub struct RetryBudget {
     remaining: u32,
+    /// Cancellation and progress for the run that owns this budget.
+    pub control: RunControl,
 }
 
 impl RetryBudget {
-    pub fn new(remaining: u32) -> Self { Self { remaining } }
+    #[cfg(test)]
+    pub fn new(remaining: u32) -> Self { Self::controlled(remaining, RunControl::default()) }
+    pub fn controlled(remaining: u32, control: RunControl) -> Self { Self { remaining, control } }
     pub fn take(&mut self) -> bool {
         if self.remaining == 0 { return false; }
         self.remaining -= 1;
@@ -359,7 +562,71 @@ impl RetryBudget {
     }
 }
 
-/// POST to an OpenAI-compatible `/chat/completions` endpoint with retries.
+/// Ask the model to correct the syntax of its own malformed JSON answer.
+pub fn repair_messages(bad_output: &str) -> Vec<Message> {
+    let field = |name| crate::resources::prompt("repair_json", name);
+    vec![
+        Message::system(field("system").unwrap_or("You are a JSON repair tool. Output valid JSON only.")),
+        Message::user(
+            json!({
+                "task": field("task").unwrap_or("Repair the following to be valid JSON."),
+                "bad_output": bad_output,
+            })
+            .to_string(),
+        ),
+    ]
+}
+
+/// Request a JSON object, repairing or repeating malformed answers.
+///
+/// Each repair and each repetition consumes one retry from `budget`. An answer
+/// cut off at the output limit is requested once more, because the length of a
+/// reasoning trace varies; a second one means that the limit is too low.
+pub fn chat_json(
+    cfg: &LlmConfig,
+    messages: &[Message],
+    budget: &mut RetryBudget,
+) -> Result<Value, String> {
+    let object = |content: &str, truncated: bool| crate::json_repair::parse_answer(content, truncated).filter(Value::is_object);
+    let mut truncated_before = false;
+    loop {
+        let completion = match chat_completions_budgeted(cfg, messages, None, budget) {
+            Ok(completion) if completion.truncated => {
+                match object(&completion.content, true) {
+                    Some(value) => return Ok(value),
+                    None => Err(format!("{OUTPUT_TRUNCATED}={} before the JSON answer was complete; raise max_tokens", cfg.max_tokens)),
+                }
+            }
+            result => result,
+        };
+        let completion = match completion {
+            Err(error) if error.starts_with(OUTPUT_TRUNCATED) && !truncated_before && budget.take() => {
+                eprintln!("[MCP provider] Answer cut off; repeating the request once");
+                truncated_before = true;
+                continue;
+            }
+            result => result?,
+        };
+        if let Some(value) = object(&completion.content, false) {
+            return Ok(value);
+        }
+        let invalid = || "LLM returned an invalid JSON object".to_string();
+        if completion.content.contains('{') && budget.take() {
+            eprintln!("[MCP provider] Malformed JSON answer; requesting repair");
+            let repaired = chat_completions_budgeted(cfg, &repair_messages(&completion.content), Some(0.0), budget);
+            if let Some(value) = repaired.ok().and_then(|repair| object(&repair.content, repair.truncated)) {
+                return Ok(value);
+            }
+        }
+        if !budget.take() {
+            return Err(invalid());
+        }
+        eprintln!("[MCP provider] Malformed JSON answer; repeating the request");
+    }
+}
+
+/// Request a completion with retries.
+#[cfg(test)]
 pub fn chat_completions(
     cfg: &LlmConfig,
     messages: &[Message],
@@ -376,10 +643,11 @@ pub fn chat_completions_budgeted(
     temperature: Option<f64>,
     budget: &mut RetryBudget,
 ) -> Result<Completion, String> {
+    cfg.require_ready()?;
     validate_config(cfg)?;
     let estimated_tokens = crate::text::estimate_tokens_for_messages(messages.iter().map(|m| m.content.as_str()));
     if estimated_tokens as u64 > cfg.max_prompt_tokens {
-        return Err(format!("LLM prompt exceeds max_prompt_tokens: estimated {estimated_tokens}, limit {}", cfg.max_prompt_tokens));
+        return Err(format!("{PROMPT_TOO_LARGE}: estimated {estimated_tokens}, limit {}", cfg.max_prompt_tokens));
     }
     let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let mut payload = json!({
@@ -390,11 +658,14 @@ pub fn chat_completions_budgeted(
     });
     if let Some(think) = cfg.think {
         payload["think"] = json!(think);
-        if let Some(ref effort) = cfg.reasoning_effort {
-            payload["reasoning_effort"] = json!(effort);
-        } else if cfg.base_url.contains(":11434/") {
-            // Ollama's OpenAI-compatible interface uses reasoning_effort.
-            payload["reasoning_effort"] = json!(if think { "high" } else { "none" });
+        // Ollama's OpenAI-compatible interface uses reasoning_effort.
+        let ollama = cfg.base_url.contains(":11434/");
+        match &cfg.reasoning_effort {
+            Some(effort) if think => payload["reasoning_effort"] = json!(effort),
+            // An effort level inherited from the base configuration must not
+            // re-enable the reasoning that this entry switches off.
+            _ if ollama => payload["reasoning_effort"] = json!(if think { "high" } else { "none" }),
+            _ => {}
         }
     }
  if let Some(format) = &cfg.response_format {
@@ -406,81 +677,119 @@ pub fn chat_completions_budgeted(
     // before performing network I/O.
     let agent = agent_for(cfg.timeout_seconds);
 
+    // An operator-supplied Authorization header replaces the bearer token, and
+    // servers without authentication receive no empty credential.
+    let send_key = !cfg.api_key.trim().is_empty()
+        && !cfg.extra_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("authorization"));
     let mut last_err = String::from("no attempts made");
     let mut attempts_made = 0u32;
     for attempt in 0..=cfg.max_retries {
+        budget.control.check()?;
         attempts_made += 1;
+        let mut retry_after = None;
         eprintln!("[MCP provider] Request attempt {}: model {}; estimated prompt {}/{} tokens; output limit {} tokens", attempts_made, cfg.model, estimated_tokens, cfg.max_prompt_tokens, cfg.max_tokens);
-        let mut req = agent
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("Authorization", &format!("Bearer {}", cfg.api_key));
-        for (k, v) in &cfg.extra_headers {
-            req = req.header(k.as_str(), v.as_str());
-        }
-        match req.send_json(&payload) {
-            Ok(mut resp) => {
-                let status = resp.status().as_u16();
-                eprintln!("[MCP provider] HTTP response: {}", status);
-                let body = resp
-                    .body_mut()
-                    .read_to_string()
-                    .unwrap_or_else(|e| format!("read error: {e}"));
-                // Retry rate limits and server failures; other HTTP errors are terminal.
-                if status == 429 || (500..=599).contains(&status) {
-                    last_err = format!("LLM call failed ({status}): {}", truncate(&body, 500));
-                } else if status >= 400 {
-                    return Err(format!(
-                        "LLM call failed ({status}): {}",
-                        truncate(&body, 1000)
-                    ));
-                } else {
-                    // A truncated or garbled 2xx body is often transient, so treat a
-                    // JSON decode failure or unexpected shape as retryable rather than
-                    // terminal. Only a well-formed completion returns early.
-                    match serde_json::from_str::<Value>(&body) {
-                        Ok(data) => {
-                            match data
-                                .get("choices")
-                                .and_then(|c| c.get(0))
-                                .and_then(|c| c.get("message"))
-                                .and_then(|m| m.get("content"))
-                                .and_then(Value::as_str)
-                            {
-                                Some(content) => {
-                                    return Ok(Completion {
-                                        content: content.to_string(),
-                                        usage: data.get("usage").cloned(),
-                                        model: data.get("model").and_then(Value::as_str).map(str::to_owned),
-                                    });
-                                }
-                                None => {
-                                    last_err = format!(
-                                        "unexpected LLM response shape (status {status}): {}",
-                                        truncate(&body, 500)
-                                    );
+        if cfg.provider == Provider::ClaudeCode {
+            match crate::claude_code::request(cfg, messages, &budget.control) {
+                Ok(completion) => return Ok(completion),
+                Err(error) => {
+                    budget.control.check()?;
+                    if is_permanent_error(&error) { return Err(error); }
+                    last_err = error;
+                }
+            }
+        } else {
+            // Loads the model first if need be, and keeps it loaded until the answer is here.
+            let _in_use = crate::local_model::acquire(cfg, &budget.control)?;
+            let mut req = agent.post(&url).header("Content-Type", "application/json");
+            if send_key {
+                req = req.header("Authorization", &format!("Bearer {}", cfg.api_key));
+            }
+            for (k, v) in &cfg.extra_headers {
+                req = req.header(k.as_str(), v.as_str());
+            }
+            match req.send_json(&payload) {
+                Ok(mut resp) => {
+                    let status = resp.status().as_u16();
+                    eprintln!("[MCP provider] HTTP response: {}", status);
+                    retry_after = resp
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.trim().parse::<u64>().ok());
+                    let body = resp
+                        .body_mut()
+                        .read_to_string()
+                        .unwrap_or_else(|e| format!("read error: {e}"));
+                    // Other HTTP errors are terminal.
+                    if is_retryable_status(status) {
+                        last_err = format!("LLM call failed ({status}): {}", truncate(&redact(&body, cfg), 500));
+                    } else if status >= 400 {
+                        return Err(format!(
+                            "LLM call failed ({status}): {}",
+                            truncate(&redact(&body, cfg), 1000)
+                        ));
+                    } else {
+                        // A truncated or garbled 2xx body is often transient, so treat a
+                        // JSON decode failure or unexpected shape as retryable rather than
+                        // terminal. Only a well-formed completion returns early.
+                        match serde_json::from_str::<Value>(&body) {
+                            Ok(data) => {
+                                let choice = data.get("choices").and_then(|c| c.get(0));
+                                let truncated = choice
+                                    .and_then(|c| c.get("finish_reason"))
+                                    .and_then(Value::as_str)
+                                    == Some("length");
+                                match choice
+                                    .and_then(|c| c.get("message"))
+                                    .and_then(|m| m.get("content"))
+                                    .and_then(Value::as_str)
+                                {
+                                    // A reasoning model can spend the whole allowance before
+                                    // it answers. The same request would only do so again.
+                                    content if truncated && content.is_none_or(|c| c.trim().is_empty()) => {
+                                        return Err(format!(
+                                            "{OUTPUT_TRUNCATED}={}: the model produced no answer; raise max_tokens or reduce reasoning",
+                                            cfg.max_tokens
+                                        ));
+                                    }
+                                    Some(content) => {
+                                        return Ok(Completion {
+                                            content: content.to_string(),
+                                            usage: data.get("usage").cloned(),
+                                            model: data.get("model").and_then(Value::as_str).map(str::to_owned),
+                                            truncated,
+                                        });
+                                    }
+                                    None => {
+                                        last_err = format!(
+                                            "unexpected LLM response shape (status {status}): {}",
+                                            truncate(&redact(&body, cfg), 500)
+                                        );
+                                    }
                                 }
                             }
-                        }
-                        Err(e) => {
-                            last_err = format!(
-                                "invalid LLM JSON response (status {status}): {e}: {}",
-                                truncate(&body, 500)
-                            );
+                            Err(e) => {
+                                last_err = format!(
+                                    "invalid LLM JSON response (status {status}): {e}: {}",
+                                    truncate(&redact(&body, cfg), 500)
+                                );
+                            }
                         }
                     }
                 }
+                Err(e) => last_err = format!("LLM transport error: {}", redact(&e.to_string(), cfg)),
             }
-            Err(e) => last_err = format!("LLM transport error: {e}"),
         }
         // Cap exponential backoff before adding jitter to stagger repeated requests.
         if attempt < cfg.max_retries {
             if !budget.take() { break; }
             let backoff =
                 (cfg.backoff_base_seconds * 2f64.powi(attempt as i32)).min(cfg.backoff_max_seconds);
-            let jitter = rand::random::<f64>() * backoff * 0.2;
-            eprintln!("[MCP provider] Retrying after {:.1}s backoff (attempt {})", backoff + jitter, attempts_made + 1);
-            std::thread::sleep(Duration::from_millis(((backoff + jitter) * 1000.0) as u64));
+            // Honour the provider's own estimate, within the operator's request timeout.
+            let requested = retry_after.map_or(0.0, |seconds| seconds.min(cfg.timeout_seconds) as f64);
+            let delay = backoff.max(requested) + rand::random::<f64>() * backoff * 0.2;
+            eprintln!("[MCP provider] Retrying after {:.1}s backoff (attempt {})", delay, attempts_made + 1);
+            budget.control.pause(Duration::from_millis((delay * 1000.0) as u64))?;
         }
     }
     Err(format!(
@@ -543,6 +852,183 @@ mod robustness_tests {
         assert!(!budget.take());
     }
 
+    /// Answer `responses` in order and return the requests that were received.
+    fn mock_provider(responses: Vec<String>) -> (LlmConfig, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                loop {
+                    let read = stream.read(&mut buffer).unwrap();
+                    request.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                    let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        head.lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .is_some_and(|length| body.len() >= length.trim().parse().unwrap())
+                    });
+                    if complete || read == 0 { break; }
+                }
+                requests.push(String::from_utf8_lossy(&request).into_owned());
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            requests
+        });
+        let cfg = LlmConfig {
+            base_url: format!("http://{address}"),
+            timeout_seconds: 5,
+            max_retries: 0,
+            backoff_base_seconds: 0.0,
+            backoff_max_seconds: 0.0,
+            ..Default::default()
+        };
+        (cfg, server)
+    }
+
+    fn reply(status: &str, headers: &str, body: &str) -> String {
+        format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    }
+
+    #[test]
+    fn provider_errors_never_expose_credentials_or_endpoints() {
+        let (mut cfg, server) = mock_provider(vec![reply("401 Unauthorized", "", "bad key top-secret-key for header-secret")]);
+        cfg.api_key = "top-secret-key".into();
+        cfg.extra_headers = vec![("X-Token".into(), "header-secret".into())];
+        let error = chat_completions(&cfg, &[Message::user("hi")], None).unwrap_err();
+        server.join().unwrap();
+        assert!(error.starts_with("LLM call failed (401)"), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+        assert!(is_permanent_error(&error));
+        assert!(!is_permanent_error("LLM call failed (429): slow down"));
+        assert!(is_permanent_error("LLM call failed (507): it needs 8500 MiB of free GPU memory"));
+        assert!(!is_permanent_error("LLM call failed after 2 attempts: LLM call failed (500): x"));
+        let leaked = redact(&format!("connect to {}/chat/completions failed", cfg.base_url), &cfg);
+        assert_eq!(leaked, "connect to [endpoint]/chat/completions failed");
+    }
+
+    #[test]
+    fn credentials_are_redacted_without_their_scheme_and_across_the_cut() {
+        // Only the credential comes back, straddling the 1,000-character limit.
+        let body = format!("{}bad key top-secret-credential", "x".repeat(985));
+        for bearer in [false, true] {
+            let (mut cfg, server) = mock_provider(vec![reply("401 Unauthorized", "", &body)]);
+            if bearer {
+                cfg.extra_headers = vec![("Authorization".into(), "Bearer top-secret-credential".into())];
+            } else {
+                cfg.api_key = "top-secret-credential".into();
+            }
+            let error = chat_completions(&cfg, &[Message::user("hi")], None).unwrap_err();
+            server.join().unwrap();
+            assert!(error.contains("bad key [redac"), "{error}");
+            assert!(!error.contains("top"), "{error}");
+        }
+    }
+
+    #[test]
+    fn cut_off_json_answer_is_requested_once_more() {
+        let answer = |finish: &str, content: &str| {
+            let body = json!({"choices":[{"finish_reason":finish,"message":{"content":content}}]}).to_string();
+            reply("200 OK", "", &body)
+        };
+        let run = |responses: Vec<String>, retries: u32| {
+            let (cfg, server) = mock_provider(responses);
+            let result = chat_json(&cfg, &[Message::user("hi")], &mut RetryBudget::new(retries));
+            (result, server.join().unwrap().len())
+        };
+        let cut = || answer("length", "{\"a\": {\"b\": \"c\"}");
+        let (result, calls) = run(vec![cut(), answer("stop", "{\"a\": 1}")], 5);
+        assert_eq!((result.unwrap(), calls), (json!({"a": 1}), 2));
+        let (result, calls) = run(vec![cut(), answer("length", "")], 5);
+        assert!(result.unwrap_err().starts_with(OUTPUT_TRUNCATED));
+        assert_eq!(calls, 2);
+        assert!(run(vec![cut()], 0).0.is_err());
+    }
+
+    #[test]
+    fn authorization_header_is_sent_once_or_not_at_all() {
+        let ok = reply("200 OK", "", r#"{"choices":[{"message":{"content":"OK"}}]}"#);
+        let count = |request: &str| request.to_ascii_lowercase().matches("authorization:").count();
+        for (key, custom, expected) in [("", false, 0), ("key-value", false, 1), ("key-value", true, 1)] {
+            let (mut cfg, server) = mock_provider(vec![ok.clone()]);
+            cfg.api_key = key.into();
+            if custom {
+                cfg.extra_headers = vec![("Authorization".into(), "Basic custom".into())];
+            }
+            chat_completions(&cfg, &[Message::user("hi")], None).unwrap();
+            let requests = server.join().unwrap();
+            assert_eq!(count(&requests[0]), expected);
+            assert_eq!(requests[0].contains("Basic custom"), custom);
+        }
+    }
+
+    #[test]
+    fn truncated_generation_is_reported() {
+        let cut = reply("200 OK", "", r#"{"choices":[{"finish_reason":"length","message":{"content":"{\"final"}}]}"#);
+        let (cfg, server) = mock_provider(vec![cut]);
+        assert!(chat_completions(&cfg, &[Message::user("hi")], None).unwrap().truncated);
+        server.join().unwrap();
+        // No answer at all: a second identical request is not worth sending.
+        let empty = reply("200 OK", "", r#"{"choices":[{"finish_reason":"length","message":{"content":null}}]}"#);
+        let (mut cfg, server) = mock_provider(vec![empty]);
+        cfg.max_retries = 3;
+        let error = chat_completions(&cfg, &[Message::user("hi")], None).unwrap_err();
+        assert!(error.starts_with(OUTPUT_TRUNCATED), "{error}");
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn malformed_json_is_repaired_then_repeated_within_the_budget() {
+        let answer = |content: &str| {
+            let body = json!({"choices":[{"message":{"content":content}}]}).to_string();
+            reply("200 OK", "", &body)
+        };
+        let run = |responses: Vec<String>, retries: u32| {
+            let (cfg, server) = mock_provider(responses);
+            let result = chat_json(&cfg, &[Message::user("hi")], &mut RetryBudget::new(retries));
+            (result, server.join().unwrap())
+        };
+        // The repair request carries the malformed answer.
+        let (result, requests) = run(vec![answer("{\"a\": oops}"), answer("{\"a\": 1}")], 1);
+        assert_eq!(result.unwrap(), json!({"a": 1}));
+        assert!(requests[1].contains("oops") && requests[1].contains("bad_output"));
+        // Prose cannot be repaired, so the original request is repeated.
+        let (result, requests) = run(vec![answer("Sorry, no."), answer("{\"a\": 2}")], 1);
+        assert_eq!(result.unwrap(), json!({"a": 2}));
+        assert!(!requests[1].contains("bad_output"));
+        assert!(run(vec![answer("{\"a\": oops}")], 0).0.is_err());
+    }
+
+    #[test]
+    fn retry_after_is_honoured() {
+        let (mut cfg, server) = mock_provider(vec![
+            reply("429 Too Many Requests", "Retry-After: 1\r\n", "slow down"),
+            reply("200 OK", "", r#"{"choices":[{"message":{"content":"OK"}}]}"#),
+        ]);
+        cfg.max_retries = 1;
+        let started = std::time::Instant::now();
+        assert_eq!(chat_completions(&cfg, &[Message::user("hi")], None).unwrap().content, "OK");
+        assert!(started.elapsed() >= Duration::from_millis(1000));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn disabled_thinking_does_not_send_an_effort_level() {
+        let ok = reply("200 OK", "", r#"{"choices":[{"message":{"content":"OK"}}]}"#);
+        for (think, expected) in [(Some(true), true), (Some(false), false), (None, false)] {
+            let (mut cfg, server) = mock_provider(vec![ok.clone()]);
+            cfg.think = think;
+            cfg.reasoning_effort = Some("xhigh".into());
+            chat_completions(&cfg, &[Message::user("hi")], None).unwrap();
+            assert_eq!(server.join().unwrap()[0].contains("reasoning_effort"), expected);
+        }
+    }
+
     #[test]
     fn shared_retry_budget_cannot_be_exceeded() {
         let mut budget = RetryBudget::new(2);
@@ -559,32 +1045,4 @@ mod robustness_tests {
         let invalid = LlmConfig { max_prompt_tokens: 0, ..config };
         assert!(validate_config(&invalid).is_err());
     }
-}
-
-/// Parse model output into JSON, tolerating code fences and surrounding prose.
-///
-/// Attempt order matches the Python strategy: strict parse first, then a fenced
-/// block, then the outermost `{...}` span.
-pub fn parse_json_lenient(content: &str) -> Option<Value> {
-    let trimmed = content.trim();
-    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-        return Some(value);
-    }
-
-    if let Some(start) = trimmed.find("```") {
-        let after = &trimmed[start + 3..];
-        let after = after.strip_prefix("json").unwrap_or(after);
-        if let Some(end) = after.find("```") {
-            if let Ok(value) = serde_json::from_str::<Value>(after[..end].trim()) {
-                return Some(value);
-            }
-        }
-    }
-
-    let start = trimmed.find('{')?;
-    let end = trimmed.rfind('}')?;
-    if end <= start {
-        return None;
-    }
-    serde_json::from_str::<Value>(&trimmed[start..=end]).ok()
 }

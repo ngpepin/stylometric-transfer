@@ -6,6 +6,7 @@
 //! the outputs are plain JSON with the same shape the Python version emits.
 
 use crate::measurements::compute_measurements;
+use crate::style_profile;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +19,48 @@ mod regression_tests {
         assert!(jensen_shannon_divergence(&[1.0, 0.0], &[0.0, 1.0]) > 0.0);
         assert!((cosine_similarity(&[1.0, 2.0], &[1.0, 2.0]) - 1.0).abs() < 1e-12);
         assert_eq!(cosine_similarity(&[1.0, 0.0], &[0.0, 1.0]), 0.0);
+    }
+    #[test]
+    fn retry_feedback_names_the_largest_misses_with_values() {
+        let author = "I can't wait. It's done! We won't stop. They're here; I'm glad.";
+        let output = "The committee considered the proposal at length before it reached the conclusion that the proposal of the committee was the proposal of record.";
+        let fp = json!({"measurements": compute_measurements(author)});
+        let compliance = compute_style_compliance(&fp, output);
+        let feedback = style_retry_feedback(&fp, &compliance, output, 0.55, &[]);
+        let constraints = feedback["top_failed_constraints"].as_array().unwrap();
+        assert!(!constraints.is_empty() && constraints.len() <= 5);
+        let diffs: Vec<f64> = constraints
+            .iter()
+            .map(|c| c["diff"].as_f64().unwrap())
+            .collect();
+        assert!(diffs.windows(2).all(|pair| pair[0] >= pair[1]));
+        for constraint in constraints {
+            assert!(
+                !constraint["target"].is_null() && !constraint["actual"].is_null(),
+                "{constraint}"
+            );
+        }
+        assert_eq!(
+            feedback["response_diagnostics"]["repeated_bigrams"][0]["phrase"],
+            "the proposal"
+        );
+        assert_eq!(feedback["response_diagnostics"]["totals"]["sentences"], 1);
+    }
+    #[test]
+    fn retry_feedback_leaves_the_narrator_and_dialogue_alone() {
+        let author = "The committee considered the proposal at length. They accepted it, and he left the room with them.";
+        let story = "\"I saw you,\" I said to my friend. \"You saw me?\" I nodded, and I told you so.";
+        let fp = json!({"measurements": compute_measurements(author)});
+        let compliance = compute_style_compliance(&fp, story);
+        let named = |overruled: &[&str]| {
+            style_retry_feedback(&fp, &compliance, story, 0.55, overruled)["top_failed_constraints"].to_string()
+        };
+        assert!(named(&[]).contains("stance.first_person_rate"), "{}", named(&[]));
+        assert!(!named(content_bound_metrics(false)).contains("_person_rate"));
+        assert!(named(content_bound_metrics(true)).contains("stance.first_person_rate"));
+        for person_override in [false, true] {
+            assert!(!named(content_bound_metrics(person_override)).contains("quotes_"));
+        }
     }
     #[test]
     fn compliance_is_bounded_and_deterministic() {
@@ -193,6 +236,10 @@ fn obj_at<'a>(value: &'a Value, path: &[&str], fallback: &'a Value) -> &'a Value
 /// scores are averaged, then combined using `validators.weights`, with any
 /// deviation above the Python thresholds recorded in `deltas`.
 pub fn compute_style_compliance(fingerprint: &Value, output_text: &str) -> Value {
+    if let Some(profile) = style_profile::usable_profile(fingerprint) {
+        return style_profile::compare(fingerprint, &profile, output_text);
+    }
+    // Fingerprints made before author profiles existed keep the original scoring.
     let empty = json!({});
     let fp_meas = fingerprint.get("measurements").unwrap_or(&empty);
     let weights = fingerprint
@@ -353,6 +400,182 @@ pub fn compute_style_compliance(fingerprint: &Value, output_text: &str) -> Value
     })
 }
 
+/// Location of a compliance metric inside a measurement bundle.
+fn metric_path(metric: &str) -> Option<Vec<&str>> {
+    let path = match metric {
+        "sentence_length_histogram" => vec!["sentence", "length_words", "histogram_p"],
+        "paragraph_length_histogram" => vec!["paragraph", "length_sentences_histogram_p"],
+        "one_sentence_paragraph_rate" => vec!["paragraph", "one_sentence_paragraph_rate"],
+        _ => {
+            let (section, key) = metric.split_once('.')?;
+            let mut path = match section {
+                "punctuation" => vec!["punctuation", "rates_per_1000w"],
+                "orthography" => vec!["orthography_signals"],
+                "stance" => vec!["stance_signals"],
+                "lexical_avoidance" => vec!["lexical_avoidance", "category_rates_per_1000w"],
+                "discourse_markers" => vec!["templates_signals", "transition_marker_positions"],
+                "rhetoric_moves" | "epistemic_profile" | "paragraph_cadence" | "syntax_texture"
+                | "repetition" => vec![section],
+                _ => return None,
+            };
+            path.push(key);
+            path
+        }
+    };
+    Some(path)
+}
+
+/// Plain-language advice for one failed metric.
+fn metric_instruction(metric: &str, actual: Option<f64>, target: Option<f64>) -> String {
+    let direction = match (actual, target) {
+        (Some(actual), Some(target)) if actual > target => "Reduce this signal.",
+        (Some(actual), Some(target)) if actual < target => "Increase this signal.",
+        _ => "Adjust this signal.",
+    };
+    let (section, band) = metric.split_once('.').unwrap_or((metric, ""));
+    let band = band.replace('_', " ");
+    let advice = match section {
+        "frequent_words" => return "Use the words in use_more more often and those in use_less less often, only where the meaning stays exactly the same.".into(),
+        "sentence_words" => return format!("{direction} This is the share of sentences with {band} words; split or combine sentences while preserving meaning."),
+        "paragraph_sentences" => return format!("{direction} This is the share of paragraphs with {band} sentences; redistribute sentences without adding claims."),
+        "sentence_length_histogram" => return "Adjust sentence length distribution; split or combine sentences while preserving meaning.".into(),
+        "paragraph_length_histogram" => return "Adjust paragraph rhythm; redistribute sentences across paragraphs without adding claims.".into(),
+        "one_sentence_paragraph_rate" => "Bring the frequency of one-sentence paragraphs closer to the fingerprint.",
+        "punctuation" => "Match the author's punctuation rate without changing meaning.",
+        "orthography" if metric.ends_with("contractions_rate") => "Use or avoid contractions according to the target style.",
+        "orthography" => "Preserve required spelling and punctuation rules.",
+        "stance" => "Tune hedging, boosting, or pronoun-like stance markers to match the target. Do not make any statement more or less certain than the source.",
+        "rhetoric_moves" => "Rebalance claim, evidence, concession, counterpoint, or synthesis phrasing without adding facts.",
+        "epistemic_profile" => "Tune speculative, probabilistic, assertive, or directive language. Do not make any statement more or less certain than the source.",
+        "paragraph_cadence" => "Revise opening and closing sentence lengths while preserving claims.",
+        "syntax_texture" => "Tune subordinate clauses, parentheticals, and appositives.",
+        "lexical_avoidance" => "Avoid overusing words that the fingerprint treats as rare or soft-avoid.",
+        "discourse_markers" => "Match the author's preference for transitions at the start or middle of a sentence.",
+        "repetition" => "Vary repeated phrases unless meaning requires them.",
+        _ => "Preserve meaning and Markdown structure.",
+    };
+    format!("{direction} {advice}")
+}
+
+/// Metrics that fiction fixes through who narrates and who speaks.
+///
+/// Asking for other values makes a model change the narrator or turn dialogue
+/// into reported speech. A person override does ask for another narrator.
+pub fn content_bound_metrics(person_override: bool) -> &'static [&'static str] {
+    const METRICS: &[&str] = &[
+        "punctuation.quotes_double",
+        "punctuation.quotes_single",
+        "stance.first_person_rate",
+        "stance.second_person_rate",
+        "stance.third_person_rate",
+    ];
+    if person_override { &METRICS[..2] } else { METRICS }
+}
+
+/// Explain a below-threshold rewrite so that the next attempt can improve it.
+///
+/// Mirrors `build_style_retry_feedback`: the largest failed constraints with
+/// target and actual values, plus evidence from the response itself.
+pub fn style_retry_feedback(
+    fingerprint: &Value,
+    compliance: &Value,
+    response: &str,
+    threshold: f64,
+    overruled: &[&str],
+) -> Value {
+    const MAX_CONSTRAINTS: usize = 5;
+    const MAX_EXAMPLES: usize = 3;
+    let at = |root: &Value, path: &[&str]| {
+        path.iter()
+            .try_fold(root, |value, key| value.get(*key))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let diff = |delta: &Value| delta["diff"].as_f64().unwrap_or(0.0);
+    let mut deltas: Vec<&Value> = compliance["deltas"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|delta| {
+            !delta["metric"]
+                .as_str()
+                .is_some_and(|metric| overruled.contains(&metric))
+        })
+        .collect();
+    deltas.sort_by(|a, b| diff(b).total_cmp(&diff(a)));
+    let constraints: Vec<Value> = deltas
+        .into_iter()
+        .take(MAX_CONSTRAINTS)
+        .map(|delta| {
+            let metric = delta["metric"].as_str().unwrap_or("unknown");
+            // Differences found with an author profile already hold their goal.
+            if metric == "frequent_words" || !delta["target"].is_null() {
+                let goal = &delta["target"];
+                let middle = goal["min"].as_f64().zip(goal["max"].as_f64()).map(|(low, high)| (low + high) / 2.0);
+                let mut constraint = delta.clone();
+                constraint["instruction"] = json!(metric_instruction(metric, delta["actual"].as_f64(), goal.as_f64().or(middle)));
+                return constraint;
+            }
+            let path = metric_path(metric).unwrap_or_default();
+            let (target, actual) = if path.is_empty() {
+                (Value::Null, Value::Null)
+            } else {
+                (
+                    at(&fingerprint["measurements"], &path),
+                    at(&compliance["output_measurements"], &path),
+                )
+            };
+            json!({
+                "metric": metric, "diff": delta["diff"],
+                "instruction": metric_instruction(metric, actual.as_f64(), target.as_f64()),
+                "target": target, "actual": actual,
+            })
+        })
+        .collect();
+
+    let sentences = crate::text::split_sentences(response);
+    let mut longest: Vec<(usize, &String)> = sentences
+        .iter()
+        .map(|sentence| (crate::text::word_count(sentence), sentence))
+        .filter(|(words, _)| *words >= 20)
+        .collect();
+    longest.sort_by_key(|(words, _)| std::cmp::Reverse(*words));
+    let tokens = crate::text::lowered_words(response);
+    let mut bigrams: BTreeMap<String, usize> = BTreeMap::new();
+    for pair in tokens.windows(2) {
+        *bigrams.entry(pair.join(" ")).or_insert(0) += 1;
+    }
+    let mut repeated: Vec<_> = bigrams
+        .into_iter()
+        .filter(|(_, count)| *count >= 3)
+        .collect();
+    repeated.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    json!({
+        "score": compliance["score"],
+        "threshold": threshold,
+        "top_failed_constraints": constraints,
+        "response_diagnostics": {
+            "longest_sentences": longest.iter().take(MAX_EXAMPLES)
+                .map(|(words, text)| json!({"words": words, "text": text.chars().take(280).collect::<String>()}))
+                .collect::<Vec<_>>(),
+            "repeated_bigrams": repeated.iter().take(MAX_EXAMPLES)
+                .map(|(phrase, count)| json!({"phrase": phrase, "count": count}))
+                .collect::<Vec<_>>(),
+            "totals": {
+                "words": tokens.len(), "sentences": sentences.len(),
+                "paragraphs": crate::text::split_paragraphs(response).len(),
+            },
+        },
+        "revision_instructions": [
+            "Rewrite the source text again and improve the listed failed style constraints.",
+            "Prioritize top_failed_constraints in order; do not chase unlisted style changes.",
+            "Preserve all facts, named entities, dates, examples, headings, Markdown structure, protected placeholders, citations, links, and code.",
+            "Do not add new claims, examples, or supporting details.",
+        ],
+    })
+}
+
 /// Normalize a vector into a probability distribution (uniform when empty/zero).
 fn normalize_distribution(values: &[f64]) -> Vec<f64> {
     if values.is_empty() {
@@ -452,6 +675,27 @@ pub fn calibrated_style_match_probability(
             "method": "logistic_calibration_with_length_reliability_shrinkage"
         }
     })
+}
+
+/// Take the match probability of a scored text.
+///
+/// With an author profile it is calibrated on real text; otherwise it is the
+/// general curve that belongs to the original scoring.
+pub fn style_match_probability(compliance: &mut Value, token_count: u64) -> Value {
+    if let Some(found) = compliance.as_object_mut().and_then(|map| map.remove("style_match_probability")) {
+        return found;
+    }
+    let score = compliance["score"].as_f64().unwrap_or(0.0);
+    calibrated_style_match_probability(score, token_count, 0.75, 0.12, 250)
+}
+
+/// True when a retry would have something to correct.
+pub fn has_correctable_deltas(compliance: &Value, overruled: &[&str]) -> bool {
+    // The original scoring always lists every difference; the profile lists only the clear ones.
+    compliance["threshold"].is_null()
+        || compliance["deltas"].as_array().into_iter().flatten().any(|delta| {
+            delta["metric"].as_str().is_some_and(|metric| !overruled.contains(&metric))
+        })
 }
 
 /// Jaccard similarity between two string sets.

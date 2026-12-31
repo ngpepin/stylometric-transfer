@@ -8,8 +8,16 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use std::collections::BTreeMap;
 
-static BASE64_IMAGE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+").unwrap());
+/// Embedded image payload, optionally wrapped at 60 or more characters per line.
+/// Arbitrary whitespace is not accepted: it would also swallow the prose that
+/// follows an unbracketed payload.
+pub(crate) static BASE64_IMAGE_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(concat!(
+        r"(?i)data:image/[a-z0-9.+-]+;base64,[a-z0-9+/=]+",
+        r"(?:\r?\n[ \t]*[a-z0-9+/=]{60,})*(?:\r?\n[ \t]*[a-z0-9+/]+={1,2})?"
+    ))
+    .unwrap()
+});
 static BASE64_PLACEHOLDER_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\[\[BASE64_IMAGE(?:_\d+)?\]\]").unwrap());
 static BLOCKQUOTE_HTML_RE: Lazy<Regex> =
@@ -75,18 +83,6 @@ pub struct Heading {
     pub span: usize,
 }
 
-/// Allocate the next placeholder for a frozen block.
-fn take_placeholder(
-    counter: &mut usize,
-    mapping: &mut BTreeMap<String, String>,
-    block: &str,
-) -> String {
-    let placeholder = format!("[[FROZEN_BLOCK_{}]]", *counter);
-    *counter += 1;
-    mapping.insert(placeholder.clone(), block.to_string());
-    placeholder
-}
-
 /// Replace base64 image payloads with stable placeholders.
 pub fn strip_base64_images(text: &str) -> (String, BTreeMap<String, String>) {
     let mut map = BTreeMap::new();
@@ -127,6 +123,10 @@ pub fn heading_at(lines: &[&str], idx: usize) -> Option<Heading> {
             text: caps[2].trim().to_string(),
             span: 1,
         });
+    }
+    // A blank line above `---` is a thematic break, not an empty heading.
+    if line.trim().is_empty() {
+        return None;
     }
     if let Some(underline) = lines.get(idx + 1) {
         if SETEXT_H1_RE.is_match(underline) {
@@ -172,11 +172,17 @@ pub fn find_reference_sections(lines: &[&str]) -> Vec<(usize, usize)> {
         let mut j = i + heading.span;
         let mut end = lines.len();
         while j < lines.len() {
-            if let Some(next) = heading_at(lines, j) {
-                if next.level <= heading.level {
-                    end = j;
-                    break;
-                }
+            // A thematic break also closes a section below the top level, so an
+            // author note after the references is not mistaken for a reference.
+            let ends_at_rule = heading.level >= 2
+                && lines[j].trim().is_empty()
+                && lines
+                    .get(j + 1)
+                    .is_some_and(|next| SETEXT_H2_RE.is_match(next));
+            if ends_at_rule || heading_at(lines, j).is_some_and(|next| next.level <= heading.level)
+            {
+                end = j;
+                break;
             }
             j += 1;
         }
@@ -417,139 +423,32 @@ pub fn filter_author_voice(text: &str, mode: QuoteMode) -> String {
         .to_string()
 }
 
-/// Replace non-voice blocks with placeholders so they survive verbatim.
-pub fn mask_non_voice_blocks(markdown: &str) -> (String, BTreeMap<String, String>) {
-    let mut mapping: BTreeMap<String, String> = BTreeMap::new();
-    let mut counter = 0usize;
-
-    let mut text = BLOCKQUOTE_HTML_RE
-        .replace_all(markdown, |caps: &regex::Captures| {
-            take_placeholder(&mut counter, &mut mapping, &caps[0])
-        })
-        .into_owned();
-
-    let lines: Vec<&str> = text.lines().collect();
-    let refs = find_reference_sections(&lines);
-    let mut ref_iter = refs.into_iter().peekable();
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
-    let mut i = 0usize;
-    while i < lines.len() {
-        // Freeze an entire reference section as one block instead of editing individual lines.
-        if let Some(&(start, end)) = ref_iter.peek() {
-            if i == start {
-                let block = lines[start..end].join("\n");
-                out.push(take_placeholder(&mut counter, &mut mapping, &block));
-                i = end;
-                ref_iter.next();
-                continue;
-            }
-        }
-        let line = lines[i];
-        if BLOCKQUOTE_LINE_RE.is_match(line) {
-            let start = i;
-            i += 1;
-            while i < lines.len() && BLOCKQUOTE_LINE_RE.is_match(lines[i]) {
-                i += 1;
-            }
-            let block = lines[start..i].join("\n");
-            out.push(take_placeholder(&mut counter, &mut mapping, &block));
-            continue;
-        }
-        // Include indented continuation lines in the same protected footnote block.
-        if FOOTNOTE_DEF_RE.is_match(line) {
-            let start = i;
-            i += 1;
-            while i < lines.len() && (lines[i].starts_with("    ") || lines[i].starts_with('\t')) {
-                i += 1;
-            }
-            let block = lines[start..i].join("\n");
-            out.push(take_placeholder(&mut counter, &mut mapping, &block));
-            continue;
-        }
-        out.push(line.to_string());
-        i += 1;
-    }
-    text = out.join("\n");
-    (text, mapping)
-}
-/// Replace inline citations with placeholders.
-pub fn mask_inline_citations(text: &str) -> (String, BTreeMap<String, String>) {
-    let mut mapping: BTreeMap<String, String> = BTreeMap::new();
-    let mut counter = 0usize;
-    let make = |matched: &str, counter: &mut usize, mapping: &mut BTreeMap<String, String>| {
-        let placeholder = format!("[[CITATION_{}]]", *counter);
-        *counter += 1;
-        mapping.insert(placeholder.clone(), matched.to_string());
-        placeholder
-    };
-    let mut out = INLINE_FOOTNOTE_RE
-        .replace_all(text, |caps: &regex::Captures| {
-            make(&caps[0], &mut counter, &mut mapping)
-        })
-        .into_owned();
-    out = INLINE_NUMERIC_CITE_RE
-        .replace_all(&out, |caps: &regex::Captures| {
-            make(&caps[0], &mut counter, &mut mapping)
-        })
-        .into_owned();
-    out = PAREN_GROUP_RE
-        .replace_all(&out, |caps: &regex::Captures| {
-            let group = caps[0].to_string();
-            let inner = &group[1..group.len() - 1];
-            if is_parenthetical_citation(inner) {
-                make(&group, &mut counter, &mut mapping)
-            } else {
-                group
-            }
-        })
-        .into_owned();
-    (out, mapping)
+/// True for a Markdown blockquote line.
+pub fn is_blockquote_line(line: &str) -> bool {
+    BLOCKQUOTE_LINE_RE.is_match(line)
 }
 
-/// Replace multi-word quotes with placeholders (non-fiction preservation).
-pub fn mask_quoted_passages(text: &str) -> (String, BTreeMap<String, String>) {
-    let spans = quote_spans(text);
-    if spans.is_empty() {
-        return (text.to_string(), BTreeMap::new());
-    }
-    let mut mapping: BTreeMap<String, String> = BTreeMap::new();
-    let mut counter = 0usize;
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0usize;
-    // Skip overlapping spans and retain all untouched text between quotations.
-    for (start, end, inner) in spans {
-        if start < last {
-            continue;
-        }
-        out.push_str(&text[last..start]);
-        if is_multiword_quote(&inner) {
-            let placeholder = format!("[[QUOTE_{}]]", counter);
-            counter += 1;
-            mapping.insert(placeholder.clone(), text[start..end].to_string());
-            out.push_str(&placeholder);
-        } else {
-            out.push_str(&text[start..end]);
-        }
-        last = end;
-    }
-    out.push_str(&text[last..]);
-    (out, mapping)
+/// True for the first line of a footnote definition.
+pub fn is_footnote_definition(line: &str) -> bool {
+    FOOTNOTE_DEF_RE.is_match(line)
 }
 
-/// Restore placeholders produced by any masking helper.
-pub fn restore_placeholders(text: &str, mapping: &BTreeMap<String, String>) -> String {
-    if mapping.is_empty() {
-        return text.to_string();
-    }
-    let mut out = text.to_string();
-    // Reverse the masking order: quotes can contain citation tokens, and
-    // frozen blocks can contain image tokens from an earlier masking pass.
-    for (placeholder, original) in mapping.iter().rev() {
-        if out.contains(placeholder.as_str()) {
-            out = out.replace(placeholder.as_str(), original);
-        }
-    }
-    out
+/// Byte ranges of inline footnote markers, numeric citations and author-year groups.
+pub fn inline_citation_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges: Vec<_> = INLINE_FOOTNOTE_RE
+        .find_iter(text)
+        .chain(INLINE_NUMERIC_CITE_RE.find_iter(text))
+        .map(|found| found.range())
+        .collect();
+    ranges.extend(
+        PAREN_GROUP_RE
+            .find_iter(text)
+            .filter(|found| is_parenthetical_citation(&found.as_str()[1..found.len() - 1]))
+            .map(|found| found.range()),
+    );
+    // The outermost range wins when a marker sits inside a parenthetical citation.
+    ranges.sort_by_key(|range| (range.start, std::cmp::Reverse(range.end)));
+    ranges
 }
 
 #[cfg(test)]
@@ -557,11 +456,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn restores_nested_image_and_block_placeholders() {
-        let source = "> ![image](data:image/png;base64,YWJj)";
-        let (masked, mut mapping) = strip_base64_images(source);
-        let (masked, blocks) = mask_non_voice_blocks(&masked);
-        mapping.extend(blocks);
-        assert_eq!(restore_placeholders(&masked, &mapping), source);
+    fn image_payload_does_not_swallow_following_prose() {
+        let source = "[img]: data:image/png;base64,YWJjZA==\n\nProse after the image stays";
+        let (stripped, images) = strip_base64_images(source);
+        assert_eq!(images.len(), 1);
+        assert!(
+            stripped.ends_with("Prose after the image stays"),
+            "{stripped}"
+        );
+        let wrapped = format!(
+            "data:image/png;base64,{}\n{}\nYWI=",
+            "A".repeat(76),
+            "B".repeat(76)
+        );
+        assert_eq!(strip_base64_images(&wrapped).0, "[[BASE64_IMAGE_0]]");
+    }
+
+    #[test]
+    fn thematic_break_is_not_a_heading() {
+        let lines = ["# Notes", "Kept out.", "", "---", "", "More notes."];
+        assert!(heading_at(&lines, 2).is_none());
+        assert_eq!(find_reference_sections(&lines), vec![(0, 6)]);
+        assert_eq!(heading_at(&["Title", "---"], 0).unwrap().level, 2);
+        let lines = [
+            "## References",
+            "[1] Source.",
+            "",
+            "---",
+            "",
+            "About the author.",
+        ];
+        assert_eq!(find_reference_sections(&lines), vec![(0, 2)]);
     }
 }

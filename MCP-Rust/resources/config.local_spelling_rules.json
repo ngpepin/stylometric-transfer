@@ -63,6 +63,19 @@
         ]
       },
       {
+        "id": "our_or_unfavor",
+        "variants": {
+          "us": "unfavor",
+          "canadian": "unfavour",
+          "british": "unfavour",
+          "australian": "unfavour"
+        },
+        "suffixes": [
+          "able",
+          "ably"
+        ]
+      },
+      {
         "id": "our_or_honor",
         "variants": {
           "us": "honor",

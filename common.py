@@ -8,11 +8,21 @@ import datetime
 import json
 import math
 import re
+import sys
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 FINGERPRINT_STORE_DIRNAME = "fingerprint_store"
+LLM_CONFIG_FILENAME = "config.llm.json"
+LLM_ROSTER_FILENAME = "config.llm.roster.json"
+# Text that a template leaves for the user to replace. MCP-Rust/src/settings.rs
+# holds the same rules.
+PLACEHOLDER_RE = re.compile(
+    r"^<.*>$|^\$\{?\w+\}?$|^(?:sk-)?(?:x{3,}|\.{3,}|\*{3,}|todo|fixme|placeholder)$"
+    r"|(?:^|[/.@-])your[_-]|(?:replace|change)[_ -]?(?:me|this)\b|^(?:your|insert|enter|replace) .+|[_ -]here$",
+    re.IGNORECASE,
+)
 GUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-"
     r"[0-9a-fA-F]{4}-"
@@ -66,6 +76,127 @@ def resolve_optional_path(
     if override_path is not None:
         return override_path
     return resolve_path_prefer_cwd(default_filename, script_file)
+
+
+class SettingsError(ValueError):
+    """The LLM settings still need to be filled in by the user."""
+
+
+# Function: Name the private file that overrides a settings file.
+def private_config_path(path: Path) -> Path | None:
+    if path.suffix != ".json" or path.stem.endswith(".private"):
+        return None
+    return path.with_name(f"{path.stem}.private.json")
+
+
+# Function: Tell whether a settings file, or its private override, is present.
+def config_available(path: Path) -> bool:
+    private = private_config_path(path)
+    return path.exists() or (private is not None and private.exists())
+
+
+# Function: Resolve a settings file: CLI override, then cwd, then script directory.
+def resolve_llm_config_path(
+    override_path: Path | None,
+    default_filename: str,
+    script_file: str | Path
+) -> Path:
+    if override_path is not None:
+        return override_path
+    cwd_path = Path.cwd() / default_filename
+    return cwd_path if config_available(cwd_path) else Path(script_file).resolve().parent / default_filename
+
+
+# Function: Read one settings file.
+def _read_settings_file(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        # The decoder's message gives a position only, never the file's contents.
+        raise ValueError(f"{path} is not valid JSON: {exc}") from exc
+
+
+# Function: Read settings, with `X.private.json` overriding `X.json` key by key.
+def read_config_json(path: Path) -> Any:
+    if path.name.endswith(".private.json"):
+        # Naming the private file itself still loads the template beneath it.
+        shared = path.with_name(path.name[: -len(".private.json")] + ".json")
+        path = shared if shared.exists() and path.exists() else path
+    private = private_config_path(path)
+    if private is None or not private.exists():
+        return _read_settings_file(path)
+    override = _read_settings_file(private)
+    if not path.exists():
+        return override
+    base = _read_settings_file(path)
+    if isinstance(base, dict) and isinstance(override, dict):
+        return {**base, **override}
+    return override
+
+
+# Function: Tell whether a setting still holds template text.
+def is_placeholder(value: Any) -> bool:
+    return isinstance(value, str) and bool(PLACEHOLDER_RE.search(value.strip()))
+
+
+# Function: List what is missing from the settings that a provider needs.
+def connection_problems(settings: Dict[str, Any]) -> List[str]:
+    provider = str(settings.get("provider") or "").strip().lower()
+    if provider not in ("", "openai_compatible", "claude_code"):
+        return []  # Rejected with its own message by claude_code_llm.connection_settings.
+    claude = provider == "claude_code"
+    problems: List[str] = []
+    for key in ("model", "claude_command") if claude else ("api_key", "base_url", "model"):
+        value = settings.get(key)
+        # A server without authentication is configured with a blank key.
+        may_be_blank = key in ("api_key", "claude_command") and (key in settings or key == "claude_command")
+        if value is None or value == "":
+            if not may_be_blank:
+                problems.append(f"{key} is missing")
+        elif not isinstance(value, str):
+            problems.append(f"{key} must be text")
+        elif not value.strip():
+            problems.append(f"{key} is blank")
+        elif is_placeholder(value):
+            problems.append(f"{key} still holds the template text")
+        elif key == "base_url" and not re.match(r"https?://[^/\s]", value.strip()):
+            problems.append("base_url must start with http:// or https://")
+    return problems
+
+
+# Function: Explain how to fill in LLM settings. Never includes a setting's value.
+def settings_message(problems: List[str], path: Path) -> str:
+    # Only the tracked templates must stay as they are; any other file is the user's own.
+    is_template = path.name in (LLM_CONFIG_FILENAME, LLM_ROSTER_FILENAME)
+    private = private_config_path(path)
+    if is_template and str(path.parent) == getattr(sys, "_MEIPASS", None):
+        # A packaged program unpacks its templates into a folder that is gone afterwards.
+        private = Path.cwd() / private.name
+    where = f"{private}, which overrides {path.name}" if is_template else str(path)
+    if "roster" in path.name:
+        return (
+            f"The model roster is not set up yet: {'; '.join(problems)}. Put your own \"roster\" list in {where}. "
+            'Entries inherit whatever they leave out from the main LLM settings.'
+        )
+    return (
+        f"The LLM settings are not set up yet: {'; '.join(problems)}. Put your own values in {where}. "
+        'For an OpenAI-compatible service: {"api_key": "...", "base_url": "https://.../v1", "model": "..."}, '
+        'with "api_key": "" if the server needs none. To use a Claude plan through Claude Code, without a key: '
+        '{"provider": "claude_code", "model": "claude-opus-5-6"}.'
+    )
+
+
+# Function: Read the LLM settings and require the user to have filled them in.
+def read_llm_settings(path: Path) -> Dict[str, Any]:
+    if not config_available(path):
+        raise SettingsError(settings_message([f"{path.name} was not found"], path))
+    data = read_config_json(path)
+    if not isinstance(data, dict):
+        raise ValueError("the settings must be a JSON object")
+    problems = connection_problems(data)
+    if problems:
+        raise SettingsError(settings_message(problems, path))
+    return data
 
 
 # Function: Ensure a directory exists.

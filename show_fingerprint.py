@@ -25,6 +25,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Tuple, Optional
 
+import style_profile
 from common import resolve_path_prefer_cwd
 
 
@@ -802,6 +803,32 @@ def render_dashboard(fp: Dict[str, Any], source_path: Path, tunables: Dict[str, 
     if not lex_avoid_soft and avoidance_list:
         avoidance_card = card("Avoidance Words", avoidance_list, accent="#F59E0B")
 
+    profile_card = ""
+    profile = style_profile.usable_profile(fp)
+    if profile is not None:
+        weights = style_profile.section_weights(validators)
+        scores = []
+        for length in sorted(profile["calibration"], key=int):
+            limits = style_profile.separation(profile, int(length), weights)
+            scores.append((f"Usual score, {int(length):,} words",
+                           f"{limits['author']:.2f} (other writers {limits['others']:.2f}, retry below {limits['threshold']:.2f})"))
+        habits = style_profile.word_habits(profile)
+
+        def habit_chips(key: str) -> str:
+            found = [(word, profile["frequent_words"][word]) for word in habits[key]]
+            return chips_with_titles(
+                (word, f"author {fmt_num(habit['author'])}, others {fmt_num(habit['others'])} per 1,000 words")
+                for word, habit in found
+            ) or "<p class='muted'>None</p>"
+
+        profile_card = card(
+            "Compared With Other Writers",
+            list_kv([("Reference", profile["reference"]), ("Segments of 500 words", profile["segments"]), *scores])
+            + "<div class='subhead'>Uses more than most</div>" + habit_chips("uses_more_than_most_writers")
+            + "<div class='subhead'>Uses less than most</div>" + habit_chips("uses_less_than_most_writers"),
+            accent="#22D3EE",
+        )
+
     target_sections = []
     for key, block in targets.items():
         target_sections.append(details_block(key, json_block(block)))
@@ -908,6 +935,7 @@ footer {{ color: var(--muted); padding: 24px 36px; font-size: 12px; border-top: 
       {card("Lexicon - Avoid (Hard)", chips(lex_avoid_hard) or "<p class='muted'>None</p>", accent="#EF4444")}
       {card("Function Words", fn_list or "<p class='muted'>No data</p>", accent="#94A3B8")}
       {card("Controls", controls_kv or "<p class='muted'>None</p>", accent="#94A3B8")}
+      {profile_card}
       {card("Validator Weights", validator_kv or "<p class='muted'>None</p>", accent="#FACC15")}
       {card("Extraction", extraction_kv or "<p class='muted'>None</p>", accent="#22C55E")}
       {card("Strictness", strictness_kv or "<p class='muted'>None</p>", accent="#94A3B8")}
@@ -951,6 +979,7 @@ def main() -> int:
     profile_id = fp.get("profile_id", "fingerprint")
     out_path = args.out or Path.cwd() / f"{profile_id}_dashboard.html"
     html_out = render_dashboard(fp, args.fingerprint, tunables)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html_out, encoding="utf-8")
     print(f"Wrote dashboard to: {out_path}")
     if args.open:

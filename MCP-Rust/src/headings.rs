@@ -19,6 +19,9 @@ static DIGIT_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\d").unwrap());
 static PAREN_QUAL_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^(?s)(.+?)\s*\(([^()]+)\)\s*$").unwrap());
 static COMMA_QUAL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(?s)(.+?),\s+([^,]+)$").unwrap());
+/// Protected-content placeholders, whose spelling must never change.
+static PLACEHOLDER_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\[\[[A-Z][A-Z0-9_]*_\d+\]\]").unwrap());
 static LEADING_WS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\s*)").unwrap());
 
 pub const HEADING_QUALIFIER_PREFIXES: &[&str] = &[
@@ -239,8 +242,43 @@ fn apply_word_case_pattern(word: &str, pattern: &str) -> String {
     }
 }
 
+/// Swap placeholders for caseless private-use characters.
+fn hide_placeholders(text: &str) -> (String, Vec<String>) {
+    let mut hidden = Vec::new();
+    let out = PLACEHOLDER_RE
+        .replace_all(text, |caps: &regex::Captures| {
+            hidden.push(caps[0].to_string());
+            char::from_u32(0xE000 + (hidden.len() as u32 - 1) % 0x1900)
+                .unwrap_or('\u{E000}')
+                .to_string()
+        })
+        .into_owned();
+    (out, hidden)
+}
+
 /// Apply an explicit case style to a heading (with optional source casing transfer).
+///
+/// Placeholders are invisible to the transform: lowercasing `[[INLINE_CODE_0]]`
+/// would lose the code it stands for.
 pub fn apply_heading_case_style(
+    heading_text: &str,
+    mode: &str,
+    source_heading: Option<&str>,
+    preserve_proper_name_case: bool,
+) -> String {
+    let (heading, hidden) = hide_placeholders(heading_text);
+    let source = source_heading.map(|source| hide_placeholders(source).0);
+    let mut styled =
+        style_heading_words(&heading, mode, source.as_deref(), preserve_proper_name_case);
+    for (index, token) in hidden.iter().enumerate() {
+        if let Some(mark) = char::from_u32(0xE000 + index as u32 % 0x1900) {
+            styled = styled.replacen(mark, token, 1);
+        }
+    }
+    styled
+}
+
+fn style_heading_words(
     heading_text: &str,
     mode: &str,
     source_heading: Option<&str>,
@@ -270,12 +308,12 @@ pub fn apply_heading_case_style(
             let lowered = heading_text.to_lowercase();
             match WORD_RE.find(&lowered) {
                 Some(m) => {
+                    // Matched words start with an ASCII letter.
                     let start = m.start();
-                    let end = m.end();
                     let mut out = String::with_capacity(lowered.len());
                     out.push_str(&lowered[..start]);
-                    out.push_str(&lowered[start..end].to_uppercase());
-                    out.push_str(&lowered[end..]);
+                    out.push_str(&lowered[start..=start].to_uppercase());
+                    out.push_str(&lowered[start + 1..]);
                     out
                 }
                 None => lowered,
@@ -573,4 +611,37 @@ pub fn enforce_heading_case_normalization_from_source(
         edits += 1;
     }
     (out_lines.join("\n"), edits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sentence_case_capitalizes_one_letter() {
+        let style = |text, mode| apply_heading_case_style(text, mode, None, true);
+        assert_eq!(
+            style("Introduction To Testing", "sentence-case"),
+            "Introduction to testing"
+        );
+        assert_eq!(
+            style("getting started with the tool", "title-case"),
+            "Getting Started with the Tool"
+        );
+    }
+
+    #[test]
+    fn recasing_never_touches_placeholders() {
+        let heading = "Using [[INLINE_CODE_3]] And [[CITATION_0]] Well";
+        for mode in ["sentence-case", "title-case", "lower", "caps", "identical"] {
+            let styled = apply_heading_case_style(
+                heading,
+                mode,
+                Some("using [[INLINE_CODE_3]] and more"),
+                true,
+            );
+            assert!(styled.contains("[[INLINE_CODE_3]]"), "{mode}: {styled}");
+            assert!(styled.contains("[[CITATION_0]]"), "{mode}: {styled}");
+        }
+    }
 }

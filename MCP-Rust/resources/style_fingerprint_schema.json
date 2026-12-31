@@ -34,7 +34,7 @@
           "required": ["name", "is_self"],
           "properties": {
             "name": { "type": "string" },
-            "is_self": { "type": "boolean" }
+            "is_self": { "type": ["boolean", "null"] }
           }
         },
         "corpus": {
@@ -86,7 +86,7 @@
             "sampling": {
               "type": "object",
               "properties": {
-                "method": { "type": "string" },
+                "method": { "type": ["string", "null"] },
                 "notes": { "type": "string" }
               }
             }
@@ -275,6 +275,55 @@
             "dropped": { "type": "array", "items": { "$ref": "#/definitions/phrase_count" } },
             "notes": { "type": "array", "items": { "type": "string" } }
           }
+        },
+        "style_profile": {
+          "type": "object",
+          "description": "How the author's values vary over segments of the corpus, how common words compare with other writers, and what the author's own and other writers' text score. Written by the program, not by a model.",
+          "required": ["version", "reference", "segment_words", "segments", "metrics", "frequent_words", "calibration"],
+          "properties": {
+            "version": { "type": "integer" },
+            "reference": { "type": "string", "description": "Name of the reference writers' statistics" },
+            "segment_words": { "type": "integer", "minimum": 1 },
+            "segments": { "type": "integer", "minimum": 1 },
+            "metrics": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "required": ["mean", "spread"],
+                "properties": { "mean": { "type": "number" }, "spread": { "type": "number", "minimum": 0 } }
+              }
+            },
+            "frequent_words": {
+              "type": "object",
+              "description": "Uses per 1,000 words by the author and by the reference writers",
+              "additionalProperties": {
+                "type": "object",
+                "required": ["author", "others", "spread", "use"],
+                "properties": {
+                  "author": { "type": "number", "minimum": 0 },
+                  "others": { "type": "number", "minimum": 0 },
+                  "spread": { "type": "number", "minimum": 0 },
+                  "use": { "type": "string", "enum": ["more", "typical", "less"] }
+                }
+              }
+            },
+            "calibration": {
+              "type": "object",
+              "description": "Typical scores by passage length in words",
+              "additionalProperties": {
+                "type": "object",
+                "required": ["segments", "passages", "author", "author_spread", "others", "others_spread"],
+                "properties": {
+                  "segments": { "type": "integer", "minimum": 0, "description": "Passages of the author's own that this rests on; typical values fill in when there are few" },
+                  "passages": { "type": "integer", "minimum": 1 },
+                  "author": { "$ref": "#/definitions/section_scores" },
+                  "author_spread": { "type": "number", "minimum": 0 },
+                  "others": { "$ref": "#/definitions/section_scores" },
+                  "others_spread": { "type": "number", "minimum": 0 }
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -344,7 +393,7 @@
         "avoid_words": { "type": "array", "items": { "type": "string" } },
         "avoid_words_soft": { "type": "array", "items": { "type": "string" } },
         "avoid_phrases": { "type": "array", "items": { "type": "string" } },
-        "synonym_preferences": { "type": "object", "additionalProperties": { "type": "string" } },
+        "synonym_preferences": { "type": ["object", "array"], "additionalProperties": { "type": ["string", "array"] }, "items": { "type": ["string", "object"] } },
         "notes": { "type": "string" }
       }
     },
@@ -353,12 +402,12 @@
       "description": "Rhetorical and syntactic templates",
       "additionalProperties": true,
       "properties": {
-        "sentence_openers": { "type": "array", "items": { "type": "string" } },
-        "paragraph_openers": { "type": "array", "items": { "type": "string" } },
-        "preferred_transitions": { "type": "array", "items": { "type": "string" } },
-        "syntactic_patterns": { "type": "array", "items": { "type": "string" } },
-        "paragraph_moves": { "type": "array", "items": { "type": "string" } },
-        "rhetorical_moves": { "type": "array", "items": { "type": "string" } }
+        "sentence_openers": { "type": "array", "items": { "type": ["string", "object"] } },
+        "paragraph_openers": { "type": "array", "items": { "type": ["string", "object"] } },
+        "preferred_transitions": { "type": "array", "items": { "type": ["string", "object"] } },
+        "syntactic_patterns": { "type": "array", "items": { "type": ["string", "object"] } },
+        "paragraph_moves": { "type": "array", "items": { "type": ["string", "object"] } },
+        "rhetorical_moves": { "type": "array", "items": { "type": ["string", "object"] } }
       }
     },
     "controls": {
@@ -383,8 +432,8 @@
       "type": "object",
       "additionalProperties": true,
       "properties": {
-        "weights": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } },
-        "scoring_weights": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } },
+        "weights": { "type": "object", "description": "Weight of each section in the style score: sentence, paragraph, punctuation, orthography, stance, rhetoric_moves, paragraph_cadence, syntax_texture, lexical_avoidance, frequent_words", "additionalProperties": { "type": "number", "minimum": 0 } },
+        "scoring_weights": { "type": "object", "description": "Older name of weights; read when weights is absent", "additionalProperties": { "type": "number", "minimum": 0 } },
         "checks": { "type": "array", "items": { "type": ["string", "object"] } },
         "scoring": { "type": "object" }
       }
@@ -401,6 +450,7 @@
     }
   },
   "definitions": {
+    "section_scores": { "type": "object", "description": "Average score by section", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 } },
     "range": {
       "type": "object",
       "required": ["min", "max"],
@@ -448,7 +498,7 @@
       "type": "object",
       "description": "Preferred pronoun sets when writing in English",
       "properties": {
-        "default_set": { "type": "string" },
+        "default_set": { "type": ["string", "null"] },
         "allowed_sets": { "type": "array", "items": { "type": "string" } },
         "avoid_sets": { "type": "array", "items": { "type": "string" } },
         "strictness": { "type": "string", "enum": ["soft", "hard"] },

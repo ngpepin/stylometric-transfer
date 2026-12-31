@@ -10,6 +10,7 @@
     "inline_header_list_keep_rate": 0.2
   },
   "humanizer_mandatory": {
+    "respect_author_habits": true,
     "avoid_em_dashes": true,
     "emoji_policy": "replace",
     "normalize_double_quotes": true,
@@ -286,9 +287,26 @@
   },
   "style_retry": {
     "enabled": true,
+    "use_calibrated_threshold": true,
     "threshold": 0.55,
     "max_retries": 1,
     "voice_max_retries": 1
+  },
+  "rewrite_checks": {
+    "meaning": true,
+    "banned_words": true,
+    "repair_banned_words": true,
+    "removed_habits": true
+  },
+  "count_goals": {
+    "enabled": true
+  },
+  "keep_fitting": {
+    "enabled": true,
+    "min_words": 500,
+    "min_corpus_segments": 10,
+    "min_probability": 0.97,
+    "max_spreads_away": 3.0
   },
   "section_restore": {
     "enabled": true,

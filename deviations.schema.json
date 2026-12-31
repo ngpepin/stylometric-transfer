@@ -4,21 +4,90 @@
   "type": "array",
   "items": {
     "type": "object",
-    "if": {
-      "required": [
-        "rule_or_field"
-      ],
+    "allOf": [
+      {
+        "if": { "required": ["rule_or_field"], "properties": { "rule_or_field": { "const": "llm_provenance" } } },
+        "then": { "$ref": "#/$defs/LLMProvenance" }
+      },
+      {
+        "if": { "required": ["rule_or_field"], "properties": { "rule_or_field": { "const": "meaning_check" } } },
+        "then": { "$ref": "#/$defs/MeaningCheck" }
+      },
+      {
+        "if": { "required": ["rule_or_field"], "properties": { "rule_or_field": { "const": "kept_passages" } } },
+        "then": { "$ref": "#/$defs/KeptPassages" }
+      },
+      {
+        "if": { "required": ["rule_or_field"], "properties": { "rule_or_field": { "const": "removed_habits" } } },
+        "then": { "$ref": "#/$defs/RemovedHabits" }
+      }
+    ]
+  },
+  "$defs": {
+    "MeaningCheck": {
+      "type": "object",
+      "description": "Sentences to compare with the source. Found by word lists, without a language model: a listed pair may still say the same, and an unlisted change is possible.",
+      "required": ["rule_or_field", "changes"],
       "properties": {
-        "rule_or_field": {
-          "const": "llm_provenance"
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "detail", "source", "rewrite"],
+            "properties": {
+              "kind": { "type": "string", "enum": ["number", "name", "negation", "certainty", "scope", "dropped", "added"] },
+              "detail": { "type": "string", "description": "What only one side has, such as \"lost: may\"." },
+              "source": { "type": "string" },
+              "rewrite": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
         }
       }
     },
-    "then": {
-      "$ref": "#/$defs/LLMProvenance"
-    }
-  },
-  "$defs": {
+    "KeptPassages": {
+      "type": "object",
+      "description": "Passages that already read like the author and were not rewritten.",
+      "required": ["rule_or_field", "passages"],
+      "properties": {
+        "passages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["words", "score", "probability", "starts"],
+            "properties": {
+              "words": { "type": "integer" },
+              "score": { "type": "number" },
+              "probability": { "type": "number" },
+              "starts": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "RemovedHabits": {
+      "type": "object",
+      "description": "What the draft had and the rewrite may have less of.",
+      "required": ["rule_or_field", "habits"],
+      "properties": {
+        "habits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["habit", "draft", "rewrite", "change"],
+            "properties": {
+              "habit": { "type": "string", "enum": ["contractions", "first_person", "questions", "vocabulary_width", "sentence_variety"] },
+              "draft": { "type": "number" },
+              "rewrite": { "type": "number" },
+              "author": { "type": "number", "description": "The author's own average, when the fingerprint has it." },
+              "change": { "type": "string", "enum": ["kept", "removed", "removed_as_author_writes", "removed_as_asked"] }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
     "LLMProvenance": {
       "type": "object",
       "required": [
@@ -66,11 +135,22 @@
               "status"
             ],
             "properties": {
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "openai_compatible",
+                  "claude_code"
+                ]
+              },
               "model": {
                 "type": "string"
               },
               "temperature": {
-                "type": "number"
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Null when the provider has no temperature setting."
               },
               "max_tokens": {
                 "type": "integer"
@@ -109,7 +189,8 @@
                 "enum": [
                   "rewrite",
                   "json_repair",
-                  "pronoun_repair"
+                  "pronoun_repair",
+                  "banned_word_repair"
                 ]
               },
               "status": {

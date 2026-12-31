@@ -1,0 +1,4467 @@
+{
+  "schema_version": "1.0.0",
+  "profile_id": "gothic-first-person-fiction-v1",
+  "metadata": {
+    "author": {
+      "name": "Poe-style sample (synthetic)",
+      "is_self": false
+    },
+    "corpus": {
+      "document_count": 3,
+      "documents": [
+        {
+          "path": "upon-the-seventh-letter.md",
+          "name": "upon-the-seventh-letter",
+          "title": "Upon the Seventh Letter",
+          "description": null,
+          "language": null,
+          "locale": null,
+          "genres": [],
+          "time_range": {
+            "start": null,
+            "end": null
+          },
+          "size": {
+            "words_est": 711,
+            "sentences_est": 46,
+            "paragraphs_est": 10,
+            "chars": 3602
+          }
+        },
+        {
+          "path": "the-cartographers-ink.md",
+          "name": "the-cartographers-ink",
+          "title": "The Cartographer's Ink",
+          "description": null,
+          "language": null,
+          "locale": null,
+          "genres": [],
+          "time_range": {
+            "start": null,
+            "end": null
+          },
+          "size": {
+            "words_est": 725,
+            "sentences_est": 38,
+            "paragraphs_est": 11,
+            "chars": 3781
+          }
+        },
+        {
+          "path": "the-clock-at-marrow-house.md",
+          "name": "the-clock-at-marrow-house",
+          "title": "The Clock at Marrow House",
+          "description": null,
+          "language": null,
+          "locale": null,
+          "genres": [],
+          "time_range": {
+            "start": null,
+            "end": null
+          },
+          "size": {
+            "words_est": 754,
+            "sentences_est": 45,
+            "paragraphs_est": 9,
+            "chars": 3894
+          }
+        }
+      ],
+      "size": {
+        "words_est": 2190,
+        "pages_est": null
+      },
+      "sampling": {
+        "method": null,
+        "notes": "Sampling method was not stated. The profile uses aggregate measurements for 3 documents and 21 supplied excerpts."
+      }
+    },
+    "extraction": {
+      "model": "claude-opus-5-6",
+      "date": "2026-12-31",
+      "methods": [
+        "llm_summary",
+        "statistical_counts",
+        "hybrid"
+      ],
+      "confidence": "medium",
+      "limitations": [
+        "The corpus is small (about 2190 words, 129 sentences, 30 paragraphs), so low-count rates are unstable.",
+        "All three documents are first-person gothic fiction; the profile may not transfer to the author's other genres.",
+        "Author name, author pronouns, writing dates and whether the author is the requester were not provided.",
+        "Per-document word counts were not provided and are null. Titles are inferred from file names, and descriptions from excerpts.",
+        "The model name comes from the runtime environment, because the request did not supply one separately.",
+        "Spelling is mixed in the excerpts (color, harbor, labored; also centre, grey), so no locale is assigned.",
+        "Claim, evidence and synthesis rates of 0.0 may reflect detectors designed for expository prose and do not show that the narrators never assert or infer.",
+        "The three measured contractions may be possessives counted as contractions; no true contractions appear in the excerpts.",
+        "The hyphen_dashes count is 0, yet excerpts contain hyphenated words (to-night, ill-lighted), so that metric should not be read as an absence of hyphenated compounds.",
+        "The common-phrase validation notes mention 52 kept phrases and examples such as 'night after night' that are not in the supplied validated lists; only the listed phrases are treated as validated.",
+        "Words absent from this corpus may be absent because of topic or sample size, so they are soft avoids only."
+      ],
+      "tunables_snapshot": {
+        "humanizer_conflicts": {
+          "em_dash_keep_rate": 0.5,
+          "hedge_keep_rate": 1.0,
+          "first_person_keep_rate": 0.5,
+          "contractions_avoid_threshold": 2.0,
+          "contractions_use_threshold": 0.5,
+          "heading_title_case_keep_rate": 0.6,
+          "boldface_keep_per_1000w": 100.0,
+          "inline_header_list_keep_rate": 0.2
+        },
+        "humanizer_mandatory": {
+          "avoid_em_dashes": true,
+          "emoji_policy": "replace",
+          "normalize_double_quotes": true,
+          "normalize_single_quotes": true,
+          "heading_case_normalization": "by-level",
+          "heading_case_by_level": {
+            "h1": "title-case",
+            "h2": "title-case",
+            "h3": "title-case",
+            "h4": "sentence-case",
+            "h5": "identical",
+            "h6": "automatic",
+            "h7": "lower",
+            "h8": "upper"
+          },
+          "preserve_proper_name_case": true,
+          "sanitize_heading_qualifiers": {
+            "enabled": true,
+            "allowlist": [
+              "quick win"
+            ]
+          },
+          "force_local_spelling_LLM": "us",
+          "force_local_spelling_rules": "canadian"
+        },
+        "perplexity_level": "default",
+        "perplexity_profiles": {
+          "default": {
+            "humanizer_variance": {
+              "max_ops_per_1000w": 0.5
+            },
+            "humanization_controller": {
+              "quantiles": [
+                0.25,
+                0.5,
+                0.75
+              ],
+              "range_pct": 0.15
+            },
+            "chunking": {
+              "min_chunks_when_perturbing": 2
+            },
+            "llm": {
+              "temperature_multiplier": 1.0
+            }
+          },
+          "low": {
+            "humanizer_variance": {
+              "max_ops_per_1000w": 1.0
+            },
+            "humanization_controller": {
+              "quantiles": [
+                0.2,
+                0.5,
+                0.8
+              ],
+              "range_pct": 0.2
+            },
+            "chunking": {
+              "min_chunks_when_perturbing": 3
+            },
+            "llm": {
+              "temperature_multiplier": 1.0
+            }
+          },
+          "medium": {
+            "humanizer_variance": {
+              "max_ops_per_1000w": 1.5
+            },
+            "humanization_controller": {
+              "quantiles": [
+                0.15,
+                0.5,
+                0.85
+              ],
+              "range_pct": 0.25
+            },
+            "chunking": {
+              "min_chunks_when_perturbing": 4
+            },
+            "llm": {
+              "temperature_multiplier": 1.0
+            }
+          },
+          "high": {
+            "humanizer_variance": {
+              "max_ops_per_1000w": 2.0
+            },
+            "humanization_controller": {
+              "quantiles": [
+                0.1,
+                0.5,
+                0.9
+              ],
+              "range_pct": 0.3
+            },
+            "chunking": {
+              "min_chunks_when_perturbing": 5
+            },
+            "llm": {
+              "temperature_multiplier": 1.0
+            }
+          },
+          "extreme": {
+            "humanizer_variance": {
+              "max_ops_per_1000w": 2.0
+            },
+            "humanization_controller": {
+              "quantiles": [
+                0.1,
+                0.5,
+                0.9
+              ],
+              "range_pct": 0.3
+            },
+            "chunking": {
+              "min_chunks_when_perturbing": 5
+            },
+            "llm": {
+              "temperature_multiplier": 2.0
+            }
+          }
+        },
+        "humanizer_variance": {
+          "enabled": true,
+          "seed": 12345,
+          "max_ops_per_1000w": 0.5,
+          "allowed_ops": [
+            "swap_transition",
+            "drop_filler"
+          ]
+        },
+        "humanization_metrics": {
+          "weights": {
+            "lexical_diversity": 1.0,
+            "herdan_c": 1.0,
+            "guiraud_r": 1.0,
+            "maas_ttr_inverse": 1.0,
+            "yules_k_inverse": 1.0,
+            "simpson_d_inverse": 1.0,
+            "repetition_inverse": 1.0,
+            "sentence_burstiness": 1.0,
+            "paragraph_burstiness": 1.0,
+            "punctuation_variety": 1.0,
+            "punctuation_entropy": 1.0,
+            "function_word_entropy": 1.0,
+            "function_word_kl_inverse": 1.0,
+            "sentence_length_js_inverse": 1.0,
+            "char_trigram_entropy": 1.0,
+            "avg_word_length": 1.0
+          }
+        },
+        "humanization_baseline": {
+          "enabled": true,
+          "window_words": 800,
+          "stride_words": 400,
+          "min_window_words": 250,
+          "max_windows": 200
+        },
+        "humanization_controller": {
+          "enabled": true,
+          "seed": 12345,
+          "quantiles": [
+            0.25,
+            0.5,
+            0.75
+          ],
+          "range_pct": 0.15,
+          "min_width": 0.05,
+          "max_width": 6.0,
+          "allowed_metrics": [
+            "sentence_length_mean",
+            "sentence_length_stdev",
+            "one_sentence_paragraph_rate",
+            "comma_density_per_100w",
+            "punctuation_semicolons_per_1000w",
+            "punctuation_colons_per_1000w",
+            "punctuation_em_dashes_per_1000w"
+          ],
+          "feedback_enabled": true,
+          "feedback_tolerance": 0.35,
+          "max_feedback_retries": 3
+        },
+        "lexical_signals": {
+          "rare_words_limit": 100
+        },
+        "lexical_avoidance": {
+          "rare_words_limit": 100
+        },
+        "controls_normalization": {
+          "rewrite_policy": {
+            "jaccard_threshold": 0.6,
+            "dedupe_on_subset": true,
+            "prefer_more_specific": true,
+            "compress_directives": true,
+            "directive_verbs": [
+              "preserve",
+              "avoid",
+              "maintain",
+              "ensure",
+              "keep",
+              "favor",
+              "use",
+              "prefer",
+              "minimize",
+              "maximize",
+              "do not",
+              "don't"
+            ],
+            "stopwords": [
+              "the",
+              "and",
+              "of",
+              "to",
+              "a",
+              "an",
+              "in",
+              "on",
+              "for",
+              "with",
+              "or",
+              "but",
+              "as",
+              "by",
+              "from",
+              "into",
+              "at",
+              "that",
+              "this",
+              "these",
+              "those",
+              "be",
+              "is",
+              "are",
+              "was",
+              "were",
+              "been",
+              "being"
+            ]
+          },
+          "priority_order": {
+            "token_pattern": "^[A-Za-z][A-Za-z0-9_\\-]*$",
+            "dedupe_case_insensitive": true,
+            "exclude_tokens": [
+              "lexical",
+              "syntactic",
+              "rhetorical"
+            ]
+          }
+        },
+        "fiction_detection": {
+          "quote_span_min": 6,
+          "quoted_ratio_min": 0.03,
+          "quote_para_ratio_min": 0.2,
+          "quoted_ratio_force": 0.08
+        },
+        "chunking": {
+          "max_input_tokens": 10000,
+          "chunk_split_on": "sentence",
+          "chunk_summary": {
+            "enabled": true,
+            "summary_words": 50
+          },
+          "min_chunks_when_perturbing": 2,
+          "recovery_split_max_depth": 2,
+          "recovery_split_min_chars": 800,
+          "variance_aware": {
+            "enabled": true,
+            "sentence_stdev_ref": 18.0,
+            "paragraph_burst_ref": 0.7,
+            "min_factor": 0.6,
+            "max_factor": 1.0
+          }
+        },
+        "style_retry": {
+          "enabled": true,
+          "threshold": 0.5,
+          "max_retries": 1,
+          "voice_max_retries": 1
+        },
+        "section_restore": {
+          "enabled": true,
+          "max_restore_sections": 20,
+          "heading_similarity_threshold": 0.5,
+          "signature_similarity_threshold": 0.35,
+          "signature_min_overlap": 6
+        },
+        "postprocess_redundancy": {
+          "enabled": true,
+          "paragraph_dedupe": {
+            "enabled": true,
+            "min_words": 30,
+            "similarity_threshold": 0.985,
+            "lookback_blocks": 20,
+            "max_drop_ratio": 0.15
+          },
+          "list_density": {
+            "enabled": true,
+            "min_run_length": 9,
+            "group_size": 2,
+            "joiner": "; "
+          }
+        },
+        "sanity_checks": {
+          "line_count_warn_pct": 10.0,
+          "word_count_warn_pct": 10.0,
+          "paragraph_count_warn_pct": 10.0
+        }
+      }
+    }
+  },
+  "measurements": {
+    "totals": {
+      "documents_used": 3,
+      "total_words_est": 2190,
+      "total_sentences_est": 129,
+      "total_paragraphs_est": 30
+    },
+    "sentence": {
+      "length_words": {
+        "mean": 16.976744186046513,
+        "stdev": 14.209105671129302,
+        "histogram_bins": [
+          "<10",
+          "10-17",
+          "18-25",
+          "26-40",
+          ">40"
+        ],
+        "histogram_p": [
+          0.4263565891472868,
+          0.18604651162790697,
+          0.14728682170542637,
+          0.14728682170542637,
+          0.09302325581395349
+        ]
+      }
+    },
+    "paragraph": {
+      "length_sentences_histogram_bins": [
+        "1",
+        "2-3",
+        "4-5",
+        "6-8",
+        ">8"
+      ],
+      "length_sentences_histogram_p": [
+        0.2,
+        0.2,
+        0.2,
+        0.3,
+        0.1
+      ],
+      "one_sentence_paragraph_rate": 0.2
+    },
+    "punctuation": {
+      "counts": {
+        "commas": 212,
+        "semicolons": 36,
+        "colons": 1,
+        "exclamations": 2,
+        "questions": 7,
+        "parentheses_open": 0,
+        "parentheses_close": 0,
+        "em_dashes": 26,
+        "en_dashes": 0,
+        "hyphen_dashes": 0,
+        "ellipses_unicode": 0,
+        "ellipses_three_dots": 0,
+        "quotes_double": 12,
+        "quotes_single": 3
+      },
+      "rates_per_1000w": {
+        "commas": 96.80365296803653,
+        "semicolons": 16.43835616438356,
+        "colons": 0.45662100456621,
+        "exclamations": 0.91324200913242,
+        "questions": 3.1963470319634704,
+        "parentheses_open": 0.0,
+        "parentheses_close": 0.0,
+        "em_dashes": 11.872146118721462,
+        "en_dashes": 0.0,
+        "hyphen_dashes": 0.0,
+        "ellipses_unicode": 0.0,
+        "ellipses_three_dots": 0.0,
+        "quotes_double": 5.47945205479452,
+        "quotes_single": 1.36986301369863
+      },
+      "comma_density_per_100w": 9.680365296803654
+    },
+    "orthography_signals": {
+      "contractions_rate": 0.0013698630136986301,
+      "oxford_comma_signal": 0.6132075471698113,
+      "spelling_variant": {
+        "language": "en",
+        "variant": "unknown",
+        "confidence": "low",
+        "us_hits": 1,
+        "canadian_hits": 1,
+        "examples": {
+          "us": [
+            "color"
+          ],
+          "canadian": [
+            "centre"
+          ]
+        },
+        "note": "Insufficient evidence to determine spelling variant."
+      }
+    },
+    "function_words": {
+      "rates_per_1000w": {
+        "the": 86.3013698630137,
+        "a": 21.461187214611872,
+        "an": 0.91324200913242,
+        "and": 49.31506849315068,
+        "or": 0.0,
+        "but": 4.5662100456621,
+        "if": 0.45662100456621,
+        "then": 2.28310502283105,
+        "because": 1.82648401826484,
+        "so": 2.73972602739726,
+        "while": 0.0,
+        "although": 0.91324200913242,
+        "though": 0.0,
+        "of": 30.136986301369863,
+        "in": 18.72146118721461,
+        "on": 0.0,
+        "for": 7.30593607305936,
+        "with": 6.392694063926941,
+        "as": 6.8493150684931505,
+        "by": 4.5662100456621,
+        "from": 1.36986301369863,
+        "to": 16.43835616438356,
+        "into": 0.45662100456621,
+        "over": 1.36986301369863,
+        "under": 0.0,
+        "between": 0.45662100456621,
+        "is": 4.5662100456621,
+        "are": 2.28310502283105,
+        "was": 24.65753424657534,
+        "were": 3.65296803652968,
+        "be": 3.1963470319634704,
+        "been": 5.0228310502283104,
+        "being": 0.0,
+        "it": 35.61643835616438,
+        "this": 4.10958904109589,
+        "that": 14.155251141552512,
+        "these": 1.36986301369863,
+        "those": 0.0,
+        "i": 47.03196347031963,
+        "we": 2.28310502283105,
+        "you": 4.5662100456621,
+        "he": 5.0228310502283104,
+        "she": 1.82648401826484,
+        "they": 2.28310502283105,
+        "me": 5.936073059360731,
+        "us": 0.45662100456621,
+        "him": 1.36986301369863,
+        "her": 3.1963470319634704,
+        "them": 2.73972602739726,
+        "my": 11.415525114155251,
+        "our": 0.45662100456621,
+        "your": 0.0,
+        "their": 0.0,
+        "not": 17.80821917808219,
+        "no": 5.936073059360731,
+        "nor": 1.36986301369863,
+        "very": 3.1963470319634704,
+        "also": 0.0,
+        "even": 0.45662100456621,
+        "only": 1.82648401826484,
+        "just": 0.0,
+        "rather": 0.91324200913242,
+        "however": 0.0,
+        "therefore": 0.0
+      },
+      "top": [
+        {
+          "word": "the",
+          "count": 189
+        },
+        {
+          "word": "and",
+          "count": 108
+        },
+        {
+          "word": "i",
+          "count": 103
+        },
+        {
+          "word": "it",
+          "count": 78
+        },
+        {
+          "word": "of",
+          "count": 66
+        },
+        {
+          "word": "was",
+          "count": 54
+        },
+        {
+          "word": "a",
+          "count": 47
+        },
+        {
+          "word": "in",
+          "count": 41
+        },
+        {
+          "word": "not",
+          "count": 39
+        },
+        {
+          "word": "to",
+          "count": 36
+        },
+        {
+          "word": "that",
+          "count": 31
+        },
+        {
+          "word": "my",
+          "count": 25
+        },
+        {
+          "word": "for",
+          "count": 16
+        },
+        {
+          "word": "as",
+          "count": 15
+        },
+        {
+          "word": "with",
+          "count": 14
+        },
+        {
+          "word": "me",
+          "count": 13
+        },
+        {
+          "word": "no",
+          "count": 13
+        },
+        {
+          "word": "been",
+          "count": 11
+        },
+        {
+          "word": "he",
+          "count": 11
+        },
+        {
+          "word": "but",
+          "count": 10
+        }
+      ]
+    },
+    "stance_signals": {
+      "hedge_rate": 3.65296803652968,
+      "booster_rate": 0.91324200913242,
+      "directive_rate": 3.1963470319634704,
+      "first_person_rate": 68.4931506849315,
+      "second_person_rate": 4.5662100456621,
+      "third_person_rate": 19.634703196347033
+    },
+    "templates_signals": {
+      "sentence_openers_top": [
+        {
+          "phrase": "it had never",
+          "count": 2
+        },
+        {
+          "phrase": "one two three",
+          "count": 2
+        },
+        {
+          "phrase": "upon the seventh",
+          "count": 1
+        },
+        {
+          "phrase": "it bore no",
+          "count": 1
+        },
+        {
+          "phrase": "it contained neither",
+          "count": 1
+        },
+        {
+          "phrase": "there was another",
+          "count": 1
+        },
+        {
+          "phrase": "you have grown",
+          "count": 1
+        },
+        {
+          "phrase": "the clock struck",
+          "count": 1
+        },
+        {
+          "phrase": "no letter came",
+          "count": 1
+        },
+        {
+          "phrase": "the rain fell",
+          "count": 1
+        },
+        {
+          "phrase": "his chamber was",
+          "count": 1
+        },
+        {
+          "phrase": "every rock was",
+          "count": 1
+        }
+      ],
+      "transition_openers_top": [],
+      "transition_marker_positions": {
+        "start_rate_per_1000w": 0.0,
+        "mid_rate_per_1000w": 3.65296803652968
+      }
+    },
+    "rhetoric_moves": {
+      "claim_rate": 0.0,
+      "evidence_rate": 0.0,
+      "counterpoint_rate": 5.0228310502283104,
+      "concession_rate": 1.82648401826484,
+      "synthesis_rate": 0.0,
+      "claim_evidence_ratio": 0.0
+    },
+    "paragraph_cadence": {
+      "opening_sentence_length_mean": 10.833333333333334,
+      "opening_sentence_length_stdev": 8.438338435708511,
+      "closing_sentence_length_mean": 20.9,
+      "closing_sentence_length_stdev": 14.56331006330635
+    },
+    "epistemic_profile": {
+      "speculative_rate": 5.936073059360731,
+      "probabilistic_rate": 0.0,
+      "assertive_rate": 0.91324200913242,
+      "directive_rate": 3.1963470319634704
+    },
+    "syntax_texture": {
+      "subordinate_clause_rate": 12.32876712328767,
+      "parenthetical_rate": 0.0,
+      "appositive_rate": 10.502283105022832
+    },
+    "lexical_signals": {
+      "rare_words": [
+        {
+          "word": "unmistakable",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "irregularity",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "bequeathed",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "oppressive",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "terrified",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "beheld",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "lingering",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "awaited",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "stillness",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "exactly",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "meanwhile",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "already",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "nowhere",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "remarkable",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "delivered",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "wished",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "resist",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "know",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "come",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "keep",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "held",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "laid",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "exact",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "questions",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "question",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "violent",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "upright",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "former",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "charging",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "idea",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "property",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "ornament",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "vessel",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "tint",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "narrow",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "year",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "week",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "fifth",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "midnight",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "sign",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "pity",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "heart",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "glass",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "guest",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "dawn",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        },
+        {
+          "word": "june",
+          "count": 1,
+          "rate_per_1000w": 0.45662100456621
+        }
+      ],
+      "rare_word_max_count": 2,
+      "rare_word_min_length": 4
+    },
+    "lexical_avoidance": {
+      "category_rates_per_1000w": {
+        "intensifiers": 5.936073059360731,
+        "emotional_adjectives": 0.45662100456621,
+        "informal_slang": 0.0
+      },
+      "rare_words": [
+        {
+          "word": "can",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.46
+        },
+        {
+          "word": "just",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.43
+        },
+        {
+          "word": "like",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.41
+        },
+        {
+          "word": "get",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.28
+        },
+        {
+          "word": "new",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.25
+        },
+        {
+          "word": "people",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.25
+        },
+        {
+          "word": "also",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.19
+        },
+        {
+          "word": "other",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.16
+        },
+        {
+          "word": "good",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.12
+        },
+        {
+          "word": "see",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.1
+        },
+        {
+          "word": "make",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.08
+        },
+        {
+          "word": "back",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.04
+        },
+        {
+          "word": "want",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.04
+        },
+        {
+          "word": "way",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 6.01
+        },
+        {
+          "word": "really",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.97
+        },
+        {
+          "word": "right",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.96
+        },
+        {
+          "word": "being",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.95
+        },
+        {
+          "word": "day",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.95
+        },
+        {
+          "word": "going",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.94
+        },
+        {
+          "word": "off",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.93
+        },
+        {
+          "word": "got",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.91
+        },
+        {
+          "word": "life",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.89
+        },
+        {
+          "word": "world",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.89
+        },
+        {
+          "word": "while",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.86
+        },
+        {
+          "word": "best",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.84
+        },
+        {
+          "word": "love",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.82
+        },
+        {
+          "word": "home",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.81
+        },
+        {
+          "word": "look",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.81
+        },
+        {
+          "word": "use",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.81
+        },
+        {
+          "word": "used",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.8
+        },
+        {
+          "word": "part",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.78
+        },
+        {
+          "word": "around",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.77
+        },
+        {
+          "word": "better",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.76
+        },
+        {
+          "word": "find",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.76
+        },
+        {
+          "word": "does",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.74
+        },
+        {
+          "word": "under",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.73
+        },
+        {
+          "word": "during",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.72
+        },
+        {
+          "word": "game",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.72
+        },
+        {
+          "word": "school",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.71
+        },
+        {
+          "word": "each",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.69
+        },
+        {
+          "word": "without",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.69
+        },
+        {
+          "word": "end",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.68
+        },
+        {
+          "word": "show",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.68
+        },
+        {
+          "word": "big",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.67
+        },
+        {
+          "word": "feel",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.67
+        },
+        {
+          "word": "sure",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.67
+        },
+        {
+          "word": "team",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.67
+        },
+        {
+          "word": "ever",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.66
+        },
+        {
+          "word": "family",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.66
+        },
+        {
+          "word": "please",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.66
+        },
+        {
+          "word": "put",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.66
+        },
+        {
+          "word": "money",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.64
+        },
+        {
+          "word": "free",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.63
+        },
+        {
+          "word": "someone",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.63
+        },
+        {
+          "word": "away",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.62
+        },
+        {
+          "word": "number",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.62
+        },
+        {
+          "word": "city",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.61
+        },
+        {
+          "word": "days",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.61
+        },
+        {
+          "word": "play",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.61
+        },
+        {
+          "word": "company",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.6
+        },
+        {
+          "word": "doing",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.6
+        },
+        {
+          "word": "few",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.6
+        },
+        {
+          "word": "let",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.6
+        },
+        {
+          "word": "real",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.6
+        },
+        {
+          "word": "called",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.59
+        },
+        {
+          "word": "different",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.59
+        },
+        {
+          "word": "done",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.58
+        },
+        {
+          "word": "however",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.58
+        },
+        {
+          "word": "getting",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.57
+        },
+        {
+          "word": "government",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.57
+        },
+        {
+          "word": "group",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.57
+        },
+        {
+          "word": "looking",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.57
+        },
+        {
+          "word": "public",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.57
+        },
+        {
+          "word": "top",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.57
+        },
+        {
+          "word": "women",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.57
+        },
+        {
+          "word": "business",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.56
+        },
+        {
+          "word": "care",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.56
+        },
+        {
+          "word": "start",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.56
+        },
+        {
+          "word": "system",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.56
+        },
+        {
+          "word": "person",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.55
+        },
+        {
+          "word": "today",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.55
+        },
+        {
+          "word": "change",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.54
+        },
+        {
+          "word": "enough",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.54
+        },
+        {
+          "word": "everything",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.54
+        },
+        {
+          "word": "live",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.54
+        },
+        {
+          "word": "making",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.54
+        },
+        {
+          "word": "point",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.54
+        },
+        {
+          "word": "told",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.54
+        },
+        {
+          "word": "bad",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.53
+        },
+        {
+          "word": "hard",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.53
+        },
+        {
+          "word": "mean",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.53
+        },
+        {
+          "word": "support",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.53
+        },
+        {
+          "word": "tell",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.53
+        },
+        {
+          "word": "including",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.52
+        },
+        {
+          "word": "music",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.52
+        },
+        {
+          "word": "states",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.52
+        },
+        {
+          "word": "based",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.51
+        },
+        {
+          "word": "believe",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.51
+        },
+        {
+          "word": "call",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.51
+        },
+        {
+          "word": "men",
+          "count": 0,
+          "rate_per_1000w": 0.0,
+          "zipf_frequency": 5.51
+        }
+      ]
+    },
+    "repetition": {
+      "bigram_repeat_rate": 0.035580524344569285,
+      "trigram_repeat_rate": 0.0032025620496397116,
+      "min_repeat_count": 3
+    },
+    "common_phrases": {
+      "bigrams_top": [
+        {
+          "phrase": "did not",
+          "count": 7
+        },
+        {
+          "phrase": "have not",
+          "count": 4
+        },
+        {
+          "phrase": "had never",
+          "count": 4
+        },
+        {
+          "phrase": "had not",
+          "count": 4
+        },
+        {
+          "phrase": "not since",
+          "count": 2
+        },
+        {
+          "phrase": "always when",
+          "count": 2
+        },
+        {
+          "phrase": "had seen",
+          "count": 2
+        },
+        {
+          "phrase": "have no",
+          "count": 2
+        },
+        {
+          "phrase": "could not",
+          "count": 2
+        },
+        {
+          "phrase": "had known",
+          "count": 2
+        },
+        {
+          "phrase": "not stopped",
+          "count": 2
+        },
+        {
+          "phrase": "have spoken",
+          "count": 2
+        },
+        {
+          "phrase": "through which",
+          "count": 2
+        },
+        {
+          "phrase": "think otherwise",
+          "count": 2
+        },
+        {
+          "phrase": "there came",
+          "count": 2
+        }
+      ],
+      "trigrams_top": [
+        {
+          "phrase": "have not since",
+          "count": 2
+        },
+        {
+          "phrase": "and always when",
+          "count": 2
+        },
+        {
+          "phrase": "had been there",
+          "count": 2
+        },
+        {
+          "phrase": "it had never",
+          "count": 2
+        },
+        {
+          "phrase": "had never been",
+          "count": 2
+        },
+        {
+          "phrase": "had known it",
+          "count": 2
+        },
+        {
+          "phrase": "have not stopped",
+          "count": 2
+        },
+        {
+          "phrase": "it had not",
+          "count": 2
+        },
+        {
+          "phrase": "had been seeking",
+          "count": 2
+        },
+        {
+          "phrase": "it did not",
+          "count": 2
+        },
+        {
+          "phrase": "how much remained",
+          "count": 2
+        }
+      ]
+    },
+    "common_phrases_validation": {
+      "validated": {
+        "bigrams_top": [
+          {
+            "phrase": "did not",
+            "count": 7
+          },
+          {
+            "phrase": "have not",
+            "count": 4
+          },
+          {
+            "phrase": "had never",
+            "count": 4
+          },
+          {
+            "phrase": "had not",
+            "count": 4
+          },
+          {
+            "phrase": "not since",
+            "count": 2
+          },
+          {
+            "phrase": "always when",
+            "count": 2
+          },
+          {
+            "phrase": "had seen",
+            "count": 2
+          },
+          {
+            "phrase": "have no",
+            "count": 2
+          },
+          {
+            "phrase": "could not",
+            "count": 2
+          },
+          {
+            "phrase": "had known",
+            "count": 2
+          },
+          {
+            "phrase": "not stopped",
+            "count": 2
+          },
+          {
+            "phrase": "have spoken",
+            "count": 2
+          },
+          {
+            "phrase": "through which",
+            "count": 2
+          },
+          {
+            "phrase": "think otherwise",
+            "count": 2
+          },
+          {
+            "phrase": "there came",
+            "count": 2
+          }
+        ],
+        "trigrams_top": [
+          {
+            "phrase": "have not since",
+            "count": 2
+          },
+          {
+            "phrase": "and always when",
+            "count": 2
+          },
+          {
+            "phrase": "had been there",
+            "count": 2
+          },
+          {
+            "phrase": "it had never",
+            "count": 2
+          },
+          {
+            "phrase": "had never been",
+            "count": 2
+          },
+          {
+            "phrase": "had known it",
+            "count": 2
+          },
+          {
+            "phrase": "have not stopped",
+            "count": 2
+          },
+          {
+            "phrase": "it had not",
+            "count": 2
+          },
+          {
+            "phrase": "had been seeking",
+            "count": 2
+          },
+          {
+            "phrase": "it did not",
+            "count": 2
+          },
+          {
+            "phrase": "how much remained",
+            "count": 2
+          }
+        ]
+      },
+      "notes": [
+        "All 52 phrases were kept; none showed clear OCR noise, citation fragments, split abbreviations or named entities.",
+        "The number phrases appear to come from one counting sequence, 'one two three four'. If the source uses them as list or page numbering, they should be dropped instead.",
+        "Several shorter n-grams overlap with longer ones, such as 'night after' and 'after night' with 'night after night', so they should not be treated as independent style signals.",
+        "Many kept phrases are common function-word sequences and may be weak style markers individually.",
+        "'june' ranks last because it is a month name and a possible given name; 'dawn' is also a possible given name.",
+        "Input is lowercased, so the capitalization rule could not be fully applied. Rankings are based on judgment, and all rare words have a count of 1."
+      ]
+    },
+    "humanization_baseline": {
+      "enabled": true,
+      "windowing": {
+        "window_words": 800,
+        "stride_words": 400,
+        "min_window_words": 250,
+        "max_windows": 200,
+        "windows_used": 5
+      },
+      "metrics": {
+        "token_count": {
+          "min": 280.0,
+          "max": 873.0,
+          "mean": 706.8,
+          "stdev": 216.0984960614025,
+          "p10": 474.8,
+          "p25": 767.0,
+          "p50": 805.0,
+          "p75": 809.0,
+          "p90": 847.4,
+          "n": 5
+        },
+        "type_token_ratio": {
+          "min": 0.3868974042027194,
+          "max": 0.49642857142857144,
+          "mean": 0.4191190063899821,
+          "stdev": 0.039638400180327195,
+          "p10": 0.38965397047194217,
+          "p25": 0.3937888198757764,
+          "p50": 0.40778923253150057,
+          "p75": 0.4106910039113429,
+          "p90": 0.4621335444216801,
+          "n": 5
+        },
+        "avg_word_length": {
+          "min": 3.869565217391304,
+          "max": 4.02176403207331,
+          "mean": 3.92935626824246,
+          "stdev": 0.06289239427810969,
+          "p10": 3.8745962732919255,
+          "p25": 3.882142857142857,
+          "p50": 3.88504326328801,
+          "p75": 3.9882659713168187,
+          "p90": 4.008364807770714,
+          "n": 5
+        },
+        "sentence_length_mean": {
+          "min": 12.727272727272727,
+          "max": 20.302325581395348,
+          "mean": 16.816849366949036,
+          "stdev": 2.4284030625496253,
+          "p10": 14.240445269016698,
+          "p25": 16.510204081632654,
+          "p50": 17.044444444444444,
+          "p75": 17.5,
+          "p90": 19.181395348837206,
+          "n": 5
+        },
+        "sentence_length_stdev": {
+          "min": 13.641357358070918,
+          "max": 15.450648942073794,
+          "mean": 14.449905339919464,
+          "stdev": 0.7068012672314214,
+          "p10": 13.723677860032621,
+          "p25": 13.847158612975175,
+          "p50": 14.210758325082903,
+          "p75": 15.09960346139454,
+          "p90": 15.310230749802091,
+          "n": 5
+        },
+        "sentence_burstiness": {
+          "min": 0.7610285275019166,
+          "max": 1.087991033876621,
+          "mean": 0.8746393511926,
+          "stdev": 0.11385431545647019,
+          "p10": 0.781434449645902,
+          "p25": 0.8120433328618801,
+          "p50": 0.8262379611192521,
+          "p75": 0.8858959006033302,
+          "p90": 1.0071529805673047,
+          "n": 5
+        },
+        "paragraph_length_mean": {
+          "min": 3.6153846153846154,
+          "max": 7.333333333333333,
+          "mean": 4.9221678321678315,
+          "stdev": 1.26239489257811,
+          "p10": 3.935897435897436,
+          "p25": 4.416666666666667,
+          "p50": 4.545454545454546,
+          "p75": 4.7,
+          "p90": 6.28,
+          "n": 5
+        },
+        "paragraph_length_stdev": {
+          "min": 1.247219128924647,
+          "max": 3.147971127920684,
+          "mean": 2.355392656573095,
+          "stdev": 0.6664120676301611,
+          "p10": 1.571659979524613,
+          "p25": 2.058321255424562,
+          "p50": 2.4515301344262523,
+          "p75": 2.8719216361693296,
+          "p90": 3.037551331220142,
+          "n": 5
+        },
+        "paragraph_burstiness": {
+          "min": 0.17007533576245187,
+          "max": 0.7127481799065699,
+          "mean": 0.521114266464752,
+          "stdev": 0.18683284968490013,
+          "p10": 0.31068606396183307,
+          "p25": 0.5216021562609048,
+          "p50": 0.569322900436581,
+          "p75": 0.6318227599572525,
+          "p90": 0.680378011926843,
+          "n": 5
+        },
+        "one_sentence_paragraph_rate": {
+          "min": 0.0,
+          "max": 0.2727272727272727,
+          "mean": 0.1906993006993007,
+          "stdev": 0.09828884649141746,
+          "p10": 0.08000000000000002,
+          "p25": 0.2,
+          "p50": 0.23076923076923078,
+          "p75": 0.25,
+          "p90": 0.2636363636363636,
+          "n": 5
+        },
+        "bigram_repeat_rate": {
+          "min": 0.1254480286738351,
+          "max": 0.17079207920792083,
+          "mean": 0.14718412256469043,
+          "stdev": 0.015676953575129514,
+          "p10": 0.12939725757127354,
+          "p25": 0.13532110091743121,
+          "p50": 0.1501305483028721,
+          "p75": 0.154228855721393,
+          "p90": 0.1641667898133097,
+          "n": 5
+        },
+        "trigram_repeat_rate": {
+          "min": 0.013777267508610747,
+          "max": 0.03956834532374098,
+          "mean": 0.027830853980947933,
+          "stdev": 0.008943573546628511,
+          "p10": 0.017730868599811524,
+          "p25": 0.023661270236612686,
+          "p50": 0.027450980392156876,
+          "p75": 0.03469640644361838,
+          "p90": 0.03761956977169194,
+          "n": 5
+        },
+        "punctuation_variety": {
+          "min": 5.0,
+          "max": 7.0,
+          "mean": 6.0,
+          "stdev": 0.8944271909999159,
+          "p10": 5.0,
+          "p25": 5.0,
+          "p50": 6.0,
+          "p75": 7.0,
+          "p90": 7.0,
+          "n": 5
+        },
+        "punctuation_entropy": {
+          "min": 1.1106444790813232,
+          "max": 1.6294717059221915,
+          "mean": 1.4146909362801172,
+          "stdev": 0.2185652705818283,
+          "p10": 1.1454172982911892,
+          "p25": 1.197576527105988,
+          "p50": 1.5121772510546685,
+          "p75": 1.6235847182364147,
+          "p90": 1.6271169108478807,
+          "n": 5
+        },
+        "punctuation_commas_per_1000w": {
+          "min": 88.99876390605687,
+          "max": 107.67468499427261,
+          "mean": 96.37587630172405,
+          "stdev": 6.8911128357263065,
+          "p10": 89.11354405791982,
+          "p25": 89.28571428571429,
+          "p50": 97.78357235984355,
+          "p75": 98.13664596273291,
+          "p90": 103.85946938165674,
+          "n": 5
+        },
+        "punctuation_semicolons_per_1000w": {
+          "min": 13.745704467353951,
+          "max": 17.391304347826086,
+          "mean": 15.413925783525377,
+          "stdev": 1.5933051301126624,
+          "p10": 13.961708394698086,
+          "p25": 14.285714285714286,
+          "p50": 14.341590612777054,
+          "p75": 17.3053152039555,
+          "p90": 17.35690869027785,
+          "n": 5
+        },
+        "punctuation_colons_per_1000w": {
+          "min": 0.0,
+          "max": 1.2360939431396787,
+          "mean": 0.24721878862793573,
+          "stdev": 0.4944375772558715,
+          "p10": 0.0,
+          "p25": 0.0,
+          "p50": 0.0,
+          "p75": 0.0,
+          "p90": 0.7416563658838073,
+          "n": 5
+        },
+        "punctuation_exclamations_per_1000w": {
+          "min": 0.0,
+          "max": 2.290950744558992,
+          "mean": 0.7189463418713812,
+          "stdev": 0.9342249092925723,
+          "p10": 0.0,
+          "p25": 0.0,
+          "p50": 0.0,
+          "p75": 1.303780964797914,
+          "p90": 1.896082832654561,
+          "n": 5
+        },
+        "punctuation_questions_per_1000w": {
+          "min": 0.0,
+          "max": 10.714285714285715,
+          "mean": 3.8912908522352083,
+          "stdev": 3.8225409429036064,
+          "p10": 0.4944375772558715,
+          "p25": 1.2360939431396787,
+          "p50": 2.290950744558992,
+          "p75": 5.215123859191656,
+          "p90": 8.514620972248093,
+          "n": 5
+        },
+        "punctuation_em_dashes_per_1000w": {
+          "min": 4.968944099378882,
+          "max": 28.571428571428573,
+          "mean": 15.130750960925255,
+          "stdev": 8.545330181567937,
+          "p10": 6.442429500418429,
+          "p25": 8.65265760197775,
+          "p50": 12.600229095074456,
+          "p75": 20.860495436766623,
+          "p90": 25.487055317563794,
+          "n": 5
+        },
+        "comma_density_per_100w": {
+          "min": 8.899876390605685,
+          "max": 10.767468499427263,
+          "mean": 9.637587630172405,
+          "stdev": 0.6891112835726316,
+          "p10": 8.911354405791982,
+          "p25": 8.928571428571429,
+          "p50": 9.778357235984354,
+          "p75": 9.813664596273291,
+          "p90": 10.385946938165674,
+          "n": 5
+        },
+        "char_trigram_entropy": {
+          "min": 8.925872034783792,
+          "max": 9.807600221143549,
+          "mean": 9.572027922898968,
+          "stdev": 0.3261323279075255,
+          "p10": 9.224176082954957,
+          "p25": 9.671632155211704,
+          "p50": 9.711321096227563,
+          "p75": 9.743714107128229,
+          "p90": 9.782045775537421,
+          "n": 5
+        }
+      },
+      "notes": [
+        "Baseline metrics are computed over rolling paragraph windows to capture natural within-author variability.",
+        "These are intended for controller logic and auditability, not for direct LLM prompting."
+      ]
+    },
+    "style_profile": {
+      "version": 2,
+      "reference": "public-domain-novels-v1",
+      "segment_words": 500,
+      "segments": 3,
+      "metrics": {
+        "sentence_words.under_10": {
+          "mean": 0.38536,
+          "spread": 0.11128
+        },
+        "sentence_words.10_to_17": {
+          "mean": 0.19356,
+          "spread": 0.09055
+        },
+        "sentence_words.18_to_25": {
+          "mean": 0.12875,
+          "spread": 0.07825
+        },
+        "sentence_words.26_to_40": {
+          "mean": 0.17637,
+          "spread": 0.08414
+        },
+        "sentence_words.over_40": {
+          "mean": 0.11596,
+          "spread": 0.10431
+        },
+        "paragraph_sentences.1": {
+          "mean": 0.20635,
+          "spread": 0.18663
+        },
+        "paragraph_sentences.2_to_3": {
+          "mean": 0.14074,
+          "spread": 0.15917
+        },
+        "paragraph_sentences.4_to_5": {
+          "mean": 0.16931,
+          "spread": 0.13857
+        },
+        "paragraph_sentences.6_to_8": {
+          "mean": 0.35026,
+          "spread": 0.1243
+        },
+        "paragraph_sentences.over_8": {
+          "mean": 0.13333,
+          "spread": 0.14706
+        },
+        "punctuation.commas": {
+          "mean": 102.59094,
+          "spread": 12.75642
+        },
+        "punctuation.semicolons": {
+          "mean": 17.31495,
+          "spread": 4.6866
+        },
+        "punctuation.colons": {
+          "mean": 0.64599,
+          "spread": 2.00566
+        },
+        "punctuation.exclamations": {
+          "mean": 1.16144,
+          "spread": 7.72107
+        },
+        "punctuation.questions": {
+          "mean": 1.22671,
+          "spread": 4.8182
+        },
+        "punctuation.parentheses_open": {
+          "mean": 0.0,
+          "spread": 1.26941
+        },
+        "punctuation.em_dashes": {
+          "mean": 9.64196,
+          "spread": 3.84424
+        },
+        "punctuation.en_dashes": {
+          "mean": 0.0,
+          "spread": 0.0001
+        },
+        "orthography.contractions_rate": {
+          "mean": 0.00121,
+          "spread": 0.00831
+        },
+        "orthography.oxford_comma_signal": {
+          "mean": 0.63144,
+          "spread": 0.11908
+        },
+        "stance.hedge_rate": {
+          "mean": 3.1647,
+          "spread": 3.05925
+        },
+        "stance.booster_rate": {
+          "mean": 1.22671,
+          "spread": 1.27268
+        },
+        "stance.directive_rate": {
+          "mean": 4.26433,
+          "spread": 2.4507
+        },
+        "stance.first_person_rate": {
+          "mean": 68.00901,
+          "spread": 17.24506
+        },
+        "stance.second_person_rate": {
+          "mean": 3.68014,
+          "spread": 10.19567
+        },
+        "stance.third_person_rate": {
+          "mean": 19.7753,
+          "spread": 17.21457
+        },
+        "rhetoric_moves.claim_rate": {
+          "mean": 0.0,
+          "spread": 0.86886
+        },
+        "rhetoric_moves.evidence_rate": {
+          "mean": 0.0,
+          "spread": 0.7753
+        },
+        "rhetoric_moves.counterpoint_rate": {
+          "mean": 4.26433,
+          "spread": 2.90765
+        },
+        "rhetoric_moves.concession_rate": {
+          "mean": 1.89678,
+          "spread": 2.06814
+        },
+        "rhetoric_moves.synthesis_rate": {
+          "mean": 0.0,
+          "spread": 0.25057
+        },
+        "epistemic_profile.speculative_rate": {
+          "mean": 6.26759,
+          "spread": 3.47618
+        },
+        "epistemic_profile.probabilistic_rate": {
+          "mean": 0.0,
+          "spread": 0.8411
+        },
+        "epistemic_profile.assertive_rate": {
+          "mean": 1.22671,
+          "spread": 1.27488
+        },
+        "paragraph_cadence.opening_sentence_length_mean": {
+          "mean": 9.25608,
+          "spread": 7.43438
+        },
+        "paragraph_cadence.opening_sentence_length_stdev": {
+          "mean": 7.1752,
+          "spread": 5.84053
+        },
+        "paragraph_cadence.closing_sentence_length_mean": {
+          "mean": 22.82011,
+          "spread": 8.1873
+        },
+        "paragraph_cadence.closing_sentence_length_stdev": {
+          "mean": 14.34352,
+          "spread": 6.15248
+        },
+        "syntax_texture.subordinate_clause_rate": {
+          "mean": 13.61074,
+          "spread": 4.47954
+        },
+        "syntax_texture.appositive_rate": {
+          "mean": 10.95802,
+          "spread": 3.85516
+        },
+        "lexical_avoidance.intensifiers": {
+          "mean": 7.2332,
+          "spread": 4.20678
+        },
+        "lexical_avoidance.emotional_adjectives": {
+          "mean": 0.62539,
+          "spread": 1.37005
+        },
+        "lexical_avoidance.informal_slang": {
+          "mean": 0.0,
+          "spread": 0.32382
+        }
+      },
+      "frequent_words": {
+        "the": {
+          "author": 85.07653,
+          "others": 56.06312,
+          "spread": 19.84833,
+          "use": "more"
+        },
+        "a": {
+          "author": 22.72357,
+          "others": 22.05461,
+          "spread": 8.62373,
+          "use": "typical"
+        },
+        "an": {
+          "author": 1.25078,
+          "others": 2.63308,
+          "spread": 2.43789,
+          "use": "typical"
+        },
+        "this": {
+          "author": 4.80038,
+          "others": 4.70724,
+          "spread": 3.47273,
+          "use": "typical"
+        },
+        "that": {
+          "author": 16.44906,
+          "others": 13.5188,
+          "spread": 6.2446,
+          "use": "typical"
+        },
+        "these": {
+          "author": 1.89678,
+          "others": 1.0439,
+          "spread": 1.6797,
+          "use": "typical"
+        },
+        "those": {
+          "author": 0.0,
+          "others": 0.71846,
+          "spread": 1.50809,
+          "use": "typical"
+        },
+        "such": {
+          "author": 1.27139,
+          "others": 1.53654,
+          "spread": 2.13783,
+          "use": "typical"
+        },
+        "of": {
+          "author": 27.89846,
+          "others": 26.98643,
+          "spread": 11.1961,
+          "use": "typical"
+        },
+        "in": {
+          "author": 19.01244,
+          "others": 16.17636,
+          "spread": 6.54009,
+          "use": "typical"
+        },
+        "on": {
+          "author": 0.0,
+          "others": 5.85212,
+          "spread": 3.8826,
+          "use": "less"
+        },
+        "upon": {
+          "author": 11.71742,
+          "others": 1.93053,
+          "spread": 2.38953,
+          "use": "more"
+        },
+        "by": {
+          "author": 4.95499,
+          "others": 4.38372,
+          "spread": 3.43208,
+          "use": "typical"
+        },
+        "for": {
+          "author": 7.58018,
+          "others": 7.21199,
+          "spread": 4.23396,
+          "use": "typical"
+        },
+        "with": {
+          "author": 6.13704,
+          "others": 8.40897,
+          "spread": 4.28652,
+          "use": "typical"
+        },
+        "to": {
+          "author": 16.00235,
+          "others": 26.80087,
+          "spread": 9.27659,
+          "use": "less"
+        },
+        "toward": {
+          "author": 1.16144,
+          "others": 0.06515,
+          "spread": 0.51229,
+          "use": "more"
+        },
+        "towards": {
+          "author": 0.0,
+          "others": 0.45021,
+          "spread": 1.26475,
+          "use": "typical"
+        },
+        "among": {
+          "author": 0.0,
+          "others": 0.46775,
+          "spread": 1.18502,
+          "use": "typical"
+        },
+        "amongst": {
+          "author": 0.0,
+          "others": 0.0135,
+          "spread": 0.30927,
+          "use": "typical"
+        },
+        "while": {
+          "author": 0.0,
+          "others": 0.74516,
+          "spread": 1.34699,
+          "use": "typical"
+        },
+        "whilst": {
+          "author": 0.0,
+          "others": 0.02431,
+          "spread": 0.35359,
+          "use": "typical"
+        },
+        "whereas": {
+          "author": 0.0,
+          "others": 0.01514,
+          "spread": 0.30501,
+          "use": "typical"
+        },
+        "although": {
+          "author": 1.27139,
+          "others": 0.1417,
+          "spread": 0.68364,
+          "use": "more"
+        },
+        "though": {
+          "author": 0.0,
+          "others": 0.74441,
+          "spread": 1.4925,
+          "use": "typical"
+        },
+        "despite": {
+          "author": 0.0,
+          "others": 0.0,
+          "spread": 0.15,
+          "use": "typical"
+        },
+        "yet": {
+          "author": 1.20611,
+          "others": 1.04979,
+          "spread": 1.87006,
+          "use": "typical"
+        },
+        "but": {
+          "author": 3.68361,
+          "others": 7.16068,
+          "spread": 3.73346,
+          "use": "typical"
+        },
+        "however": {
+          "author": 0.0,
+          "others": 0.61229,
+          "spread": 1.37156,
+          "use": "typical"
+        },
+        "nevertheless": {
+          "author": 0.0,
+          "others": 0.06311,
+          "spread": 0.47705,
+          "use": "typical"
+        },
+        "nonetheless": {
+          "author": 0.0,
+          "others": 0.0,
+          "spread": 0.15,
+          "use": "typical"
+        },
+        "and": {
+          "author": 51.37797,
+          "others": 33.76228,
+          "spread": 10.42255,
+          "use": "more"
+        },
+        "so": {
+          "author": 3.52899,
+          "others": 4.46583,
+          "spread": 3.3261,
+          "use": "typical"
+        },
+        "as": {
+          "author": 6.26759,
+          "others": 8.1378,
+          "spread": 4.49321,
+          "use": "typical"
+        },
+        "because": {
+          "author": 1.22671,
+          "others": 0.35693,
+          "spread": 1.08172,
+          "use": "typical"
+        },
+        "therefore": {
+          "author": 0.0,
+          "others": 0.2308,
+          "spread": 0.78346,
+          "use": "typical"
+        },
+        "thus": {
+          "author": 0.0,
+          "others": 0.2377,
+          "spread": 0.82939,
+          "use": "typical"
+        },
+        "hence": {
+          "author": 0.0,
+          "others": 0.05426,
+          "spread": 0.48516,
+          "use": "typical"
+        },
+        "accordingly": {
+          "author": 0.0,
+          "others": 0.06125,
+          "spread": 0.48073,
+          "use": "typical"
+        },
+        "consequently": {
+          "author": 0.0,
+          "others": 0.0357,
+          "spread": 0.40683,
+          "use": "typical"
+        },
+        "moreover": {
+          "author": 0.0,
+          "others": 0.05567,
+          "spread": 0.46314,
+          "use": "typical"
+        },
+        "furthermore": {
+          "author": 0.0,
+          "others": 0.00468,
+          "spread": 0.24575,
+          "use": "typical"
+        },
+        "also": {
+          "author": 0.0,
+          "others": 0.39258,
+          "spread": 1.05191,
+          "use": "typical"
+        },
+        "besides": {
+          "author": 0.0,
+          "others": 0.1578,
+          "spread": 0.72869,
+          "use": "typical"
+        },
+        "indeed": {
+          "author": 0.64599,
+          "others": 0.52937,
+          "spread": 1.24058,
+          "use": "typical"
+        },
+        "which": {
+          "author": 7.43249,
+          "others": 4.15705,
+          "spread": 4.26823,
+          "use": "typical"
+        },
+        "there": {
+          "author": 8.72448,
+          "others": 3.34765,
+          "spread": 3.02334,
+          "use": "more"
+        },
+        "like": {
+          "author": 0.0,
+          "others": 1.71556,
+          "spread": 2.31598,
+          "use": "typical"
+        },
+        "same": {
+          "author": 1.29199,
+          "others": 0.66862,
+          "spread": 1.50308,
+          "use": "typical"
+        },
+        "own": {
+          "author": 2.43283,
+          "others": 0.91965,
+          "spread": 1.66402,
+          "use": "typical"
+        },
+        "other": {
+          "author": 0.0,
+          "others": 1.35218,
+          "spread": 1.78429,
+          "use": "typical"
+        },
+        "another": {
+          "author": 2.5187,
+          "others": 0.69753,
+          "spread": 1.46127,
+          "use": "more"
+        },
+        "at": {
+          "author": 9.6901,
+          "others": 6.3452,
+          "spread": 4.00293,
+          "use": "typical"
+        },
+        "from": {
+          "author": 1.8315,
+          "others": 3.76214,
+          "spread": 3.24841,
+          "use": "typical"
+        },
+        "into": {
+          "author": 0.58072,
+          "others": 2.11639,
+          "spread": 2.44528,
+          "use": "typical"
+        },
+        "onto": {
+          "author": 0.0,
+          "others": 0.01347,
+          "spread": 0.30904,
+          "use": "typical"
+        },
+        "over": {
+          "author": 1.29199,
+          "others": 1.34739,
+          "spread": 1.9135,
+          "use": "typical"
+        },
+        "under": {
+          "author": 0.0,
+          "others": 0.62188,
+          "spread": 1.46918,
+          "use": "typical"
+        },
+        "above": {
+          "author": 0.0,
+          "others": 0.16682,
+          "spread": 0.68051,
+          "use": "typical"
+        },
+        "below": {
+          "author": 0.0,
+          "others": 0.09303,
+          "spread": 0.5816,
+          "use": "typical"
+        },
+        "beneath": {
+          "author": 4.82098,
+          "others": 0.06497,
+          "spread": 0.50095,
+          "use": "more"
+        },
+        "between": {
+          "author": 0.58072,
+          "others": 0.40594,
+          "spread": 1.04128,
+          "use": "typical"
+        },
+        "within": {
+          "author": 1.25078,
+          "others": 0.32894,
+          "spread": 0.94929,
+          "use": "typical"
+        },
+        "through": {
+          "author": 1.85211,
+          "others": 0.74502,
+          "spread": 1.42065,
+          "use": "typical"
+        },
+        "throughout": {
+          "author": 0.0,
+          "others": 0.01189,
+          "spread": 0.2913,
+          "use": "typical"
+        },
+        "against": {
+          "author": 0.0,
+          "others": 0.44089,
+          "spread": 1.07133,
+          "use": "typical"
+        },
+        "about": {
+          "author": 0.58072,
+          "others": 1.58728,
+          "spread": 2.13502,
+          "use": "typical"
+        },
+        "around": {
+          "author": 0.0,
+          "others": 0.30375,
+          "spread": 1.00527,
+          "use": "typical"
+        },
+        "across": {
+          "author": 0.64599,
+          "others": 0.18153,
+          "spread": 0.85519,
+          "use": "typical"
+        },
+        "along": {
+          "author": 0.0,
+          "others": 0.33456,
+          "spread": 1.07459,
+          "use": "typical"
+        },
+        "beside": {
+          "author": 0.0,
+          "others": 0.07126,
+          "spread": 0.49943,
+          "use": "typical"
+        },
+        "behind": {
+          "author": 0.0,
+          "others": 0.2868,
+          "spread": 0.88347,
+          "use": "typical"
+        },
+        "beyond": {
+          "author": 0.0,
+          "others": 0.1825,
+          "spread": 0.76648,
+          "use": "typical"
+        },
+        "near": {
+          "author": 0.0,
+          "others": 0.32918,
+          "spread": 0.91805,
+          "use": "typical"
+        },
+        "off": {
+          "author": 0.0,
+          "others": 1.04077,
+          "spread": 1.94685,
+          "use": "typical"
+        },
+        "out": {
+          "author": 0.0,
+          "others": 2.68522,
+          "spread": 3.02119,
+          "use": "typical"
+        },
+        "up": {
+          "author": 0.58072,
+          "others": 2.43214,
+          "spread": 2.72787,
+          "use": "typical"
+        },
+        "down": {
+          "author": 1.16144,
+          "others": 1.76085,
+          "spread": 2.64817,
+          "use": "typical"
+        },
+        "unlike": {
+          "author": 0.0,
+          "others": 0.03058,
+          "spread": 0.39917,
+          "use": "typical"
+        },
+        "via": {
+          "author": 0.0,
+          "others": 0.00445,
+          "spread": 0.2411,
+          "use": "typical"
+        },
+        "per": {
+          "author": 0.0,
+          "others": 0.01515,
+          "spread": 0.30512,
+          "use": "typical"
+        },
+        "or": {
+          "author": 0.0,
+          "others": 2.51629,
+          "spread": 2.61482,
+          "use": "typical"
+        },
+        "if": {
+          "author": 0.58072,
+          "others": 2.92938,
+          "spread": 3.02213,
+          "use": "typical"
+        },
+        "then": {
+          "author": 2.36755,
+          "others": 2.59388,
+          "spread": 2.68499,
+          "use": "typical"
+        },
+        "than": {
+          "author": 0.62539,
+          "others": 1.45053,
+          "spread": 1.87068,
+          "use": "typical"
+        },
+        "whether": {
+          "author": 0.0,
+          "others": 0.30556,
+          "spread": 0.95351,
+          "use": "typical"
+        },
+        "when": {
+          "author": 2.54277,
+          "others": 3.06317,
+          "spread": 2.82663,
+          "use": "typical"
+        },
+        "where": {
+          "author": 1.20611,
+          "others": 1.0079,
+          "spread": 1.71765,
+          "use": "typical"
+        },
+        "wherever": {
+          "author": 0.0,
+          "others": 0.05542,
+          "spread": 0.45661,
+          "use": "typical"
+        },
+        "instead": {
+          "author": 0.58072,
+          "others": 0.11571,
+          "spread": 0.65044,
+          "use": "typical"
+        },
+        "otherwise": {
+          "author": 1.16144,
+          "others": 0.1153,
+          "spread": 0.71683,
+          "use": "more"
+        },
+        "meanwhile": {
+          "author": 0.62539,
+          "others": 0.04941,
+          "spread": 0.4537,
+          "use": "more"
+        },
+        "finally": {
+          "author": 0.0,
+          "others": 0.10524,
+          "spread": 0.56321,
+          "use": "typical"
+        },
+        "even": {
+          "author": 0.0,
+          "others": 0.80356,
+          "spread": 1.37813,
+          "use": "typical"
+        },
+        "just": {
+          "author": 0.0,
+          "others": 0.88876,
+          "spread": 1.70542,
+          "use": "typical"
+        },
+        "still": {
+          "author": 0.0,
+          "others": 0.87588,
+          "spread": 1.47912,
+          "use": "typical"
+        },
+        "quite": {
+          "author": 0.0,
+          "others": 0.63144,
+          "spread": 1.57748,
+          "use": "typical"
+        },
+        "rather": {
+          "author": 1.27139,
+          "others": 0.4644,
+          "spread": 1.06739,
+          "use": "typical"
+        },
+        "very": {
+          "author": 3.70421,
+          "others": 2.54674,
+          "spread": 3.15424,
+          "use": "typical"
+        },
+        "too": {
+          "author": 0.58072,
+          "others": 0.97199,
+          "spread": 1.60679,
+          "use": "typical"
+        },
+        "almost": {
+          "author": 0.0,
+          "others": 0.44832,
+          "spread": 1.04071,
+          "use": "typical"
+        },
+        "nearly": {
+          "author": 0.58072,
+          "others": 0.14067,
+          "spread": 0.66407,
+          "use": "typical"
+        },
+        "really": {
+          "author": 0.0,
+          "others": 0.29523,
+          "spread": 0.92995,
+          "use": "typical"
+        },
+        "simply": {
+          "author": 0.0,
+          "others": 0.06853,
+          "spread": 0.49984,
+          "use": "typical"
+        },
+        "merely": {
+          "author": 0.0,
+          "others": 0.11883,
+          "spread": 0.61934,
+          "use": "typical"
+        },
+        "here": {
+          "author": 0.62539,
+          "others": 1.29598,
+          "spread": 2.16517,
+          "use": "typical"
+        },
+        "who": {
+          "author": 2.36755,
+          "others": 2.21565,
+          "spread": 2.34785,
+          "use": "typical"
+        },
+        "whom": {
+          "author": 0.0,
+          "others": 0.43785,
+          "spread": 1.13369,
+          "use": "typical"
+        },
+        "whose": {
+          "author": 0.0,
+          "others": 0.29743,
+          "spread": 0.95279,
+          "use": "typical"
+        },
+        "what": {
+          "author": 2.4775,
+          "others": 3.21535,
+          "spread": 3.33909,
+          "use": "typical"
+        },
+        "how": {
+          "author": 0.0,
+          "others": 1.48521,
+          "spread": 2.19907,
+          "use": "typical"
+        },
+        "why": {
+          "author": 0.58072,
+          "others": 0.74439,
+          "spread": 1.71888,
+          "use": "typical"
+        },
+        "i": {
+          "author": 48.47766,
+          "others": 18.30702,
+          "spread": 15.58877,
+          "use": "more"
+        },
+        "me": {
+          "author": 5.40516,
+          "others": 4.5063,
+          "spread": 5.78135,
+          "use": "typical"
+        },
+        "my": {
+          "author": 9.90652,
+          "others": 6.83063,
+          "spread": 9.24763,
+          "use": "typical"
+        },
+        "mine": {
+          "author": 0.64599,
+          "others": 0.19107,
+          "spread": 0.76607,
+          "use": "typical"
+        },
+        "myself": {
+          "author": 1.16144,
+          "others": 0.53269,
+          "spread": 1.32858,
+          "use": "typical"
+        },
+        "we": {
+          "author": 2.36755,
+          "others": 2.39874,
+          "spread": 3.90984,
+          "use": "typical"
+        },
+        "us": {
+          "author": 0.58072,
+          "others": 1.07402,
+          "spread": 2.09851,
+          "use": "typical"
+        },
+        "our": {
+          "author": 0.62539,
+          "others": 1.00084,
+          "spread": 2.3157,
+          "use": "typical"
+        },
+        "ours": {
+          "author": 0.0,
+          "others": 0.01456,
+          "spread": 0.31651,
+          "use": "typical"
+        },
+        "ourselves": {
+          "author": 0.0,
+          "others": 0.08037,
+          "spread": 0.55289,
+          "use": "typical"
+        },
+        "you": {
+          "author": 3.68014,
+          "others": 10.23027,
+          "spread": 10.38791,
+          "use": "typical"
+        },
+        "your": {
+          "author": 0.0,
+          "others": 2.53285,
+          "spread": 3.79696,
+          "use": "typical"
+        },
+        "yours": {
+          "author": 0.0,
+          "others": 0.12468,
+          "spread": 0.64639,
+          "use": "typical"
+        },
+        "yourself": {
+          "author": 0.0,
+          "others": 0.27946,
+          "spread": 1.03345,
+          "use": "typical"
+        },
+        "he": {
+          "author": 6.07523,
+          "others": 10.4984,
+          "spread": 8.85956,
+          "use": "typical"
+        },
+        "him": {
+          "author": 1.8315,
+          "others": 4.71418,
+          "spread": 5.13165,
+          "use": "typical"
+        },
+        "his": {
+          "author": 4.28839,
+          "others": 9.64326,
+          "spread": 7.71486,
+          "use": "typical"
+        },
+        "himself": {
+          "author": 0.0,
+          "others": 0.99336,
+          "spread": 1.80061,
+          "use": "typical"
+        },
+        "she": {
+          "author": 1.29199,
+          "others": 7.23441,
+          "spread": 9.92207,
+          "use": "typical"
+        },
+        "her": {
+          "author": 2.58398,
+          "others": 7.58924,
+          "spread": 10.34054,
+          "use": "typical"
+        },
+        "hers": {
+          "author": 0.0,
+          "others": 0.06392,
+          "spread": 0.51674,
+          "use": "typical"
+        },
+        "herself": {
+          "author": 0.0,
+          "others": 0.77279,
+          "spread": 1.87643,
+          "use": "typical"
+        },
+        "it": {
+          "author": 38.5746,
+          "others": 14.05857,
+          "spread": 8.28703,
+          "use": "more"
+        },
+        "its": {
+          "author": 1.25078,
+          "others": 1.38916,
+          "spread": 2.32024,
+          "use": "typical"
+        },
+        "itself": {
+          "author": 1.8315,
+          "others": 0.32216,
+          "spread": 0.95469,
+          "use": "more"
+        },
+        "they": {
+          "author": 1.87271,
+          "others": 4.23814,
+          "spread": 5.36471,
+          "use": "typical"
+        },
+        "them": {
+          "author": 1.8315,
+          "others": 2.16555,
+          "spread": 2.75971,
+          "use": "typical"
+        },
+        "their": {
+          "author": 0.0,
+          "others": 2.29677,
+          "spread": 3.23553,
+          "use": "typical"
+        },
+        "theirs": {
+          "author": 0.0,
+          "others": 0.04793,
+          "spread": 0.52533,
+          "use": "typical"
+        },
+        "themselves": {
+          "author": 0.0,
+          "others": 0.19427,
+          "spread": 0.75464,
+          "use": "typical"
+        },
+        "one": {
+          "author": 2.36755,
+          "others": 3.40735,
+          "spread": 2.94784,
+          "use": "typical"
+        },
+        "not": {
+          "author": 15.95422,
+          "others": 6.36331,
+          "spread": 4.79922,
+          "use": "more"
+        },
+        "no": {
+          "author": 6.93419,
+          "others": 3.41846,
+          "spread": 3.09356,
+          "use": "typical"
+        },
+        "nor": {
+          "author": 1.27139,
+          "others": 0.33348,
+          "spread": 0.99125,
+          "use": "typical"
+        },
+        "never": {
+          "author": 3.01355,
+          "others": 1.41022,
+          "spread": 2.15485,
+          "use": "typical"
+        },
+        "none": {
+          "author": 0.0,
+          "others": 0.19227,
+          "spread": 0.74097,
+          "use": "typical"
+        },
+        "nothing": {
+          "author": 1.8315,
+          "others": 0.8982,
+          "spread": 1.55588,
+          "use": "typical"
+        },
+        "nobody": {
+          "author": 0.0,
+          "others": 0.12119,
+          "spread": 0.64177,
+          "use": "typical"
+        },
+        "neither": {
+          "author": 1.89678,
+          "others": 0.17001,
+          "spread": 0.73086,
+          "use": "more"
+        },
+        "cannot": {
+          "author": 0.0,
+          "others": 0.37417,
+          "spread": 1.0672,
+          "use": "typical"
+        },
+        "without": {
+          "author": 0.0,
+          "others": 0.73833,
+          "spread": 1.30671,
+          "use": "typical"
+        },
+        "unless": {
+          "author": 0.0,
+          "others": 0.09033,
+          "spread": 0.59404,
+          "use": "typical"
+        },
+        "can": {
+          "author": 0.0,
+          "others": 1.21784,
+          "spread": 2.02656,
+          "use": "typical"
+        },
+        "could": {
+          "author": 3.10289,
+          "others": 2.66075,
+          "spread": 2.85925,
+          "use": "typical"
+        },
+        "may": {
+          "author": 1.22671,
+          "others": 1.09911,
+          "spread": 2.11048,
+          "use": "typical"
+        },
+        "might": {
+          "author": 1.93798,
+          "others": 1.21135,
+          "spread": 1.93935,
+          "use": "typical"
+        },
+        "must": {
+          "author": 0.62539,
+          "others": 1.29482,
+          "spread": 1.9561,
+          "use": "typical"
+        },
+        "shall": {
+          "author": 1.29199,
+          "others": 0.9979,
+          "spread": 2.08318,
+          "use": "typical"
+        },
+        "should": {
+          "author": 1.74216,
+          "others": 1.25615,
+          "spread": 2.05947,
+          "use": "typical"
+        },
+        "will": {
+          "author": 1.16144,
+          "others": 1.99768,
+          "spread": 3.3824,
+          "use": "typical"
+        },
+        "would": {
+          "author": 1.22671,
+          "others": 2.81376,
+          "spread": 3.09124,
+          "use": "typical"
+        },
+        "ought": {
+          "author": 1.25078,
+          "others": 0.18346,
+          "spread": 0.78658,
+          "use": "more"
+        },
+        "perhaps": {
+          "author": 0.0,
+          "others": 0.38,
+          "spread": 1.06071,
+          "use": "typical"
+        },
+        "maybe": {
+          "author": 0.0,
+          "others": 0.1048,
+          "spread": 0.81718,
+          "use": "typical"
+        },
+        "all": {
+          "author": 1.25078,
+          "others": 5.0669,
+          "spread": 3.86601,
+          "use": "typical"
+        },
+        "any": {
+          "author": 1.20611,
+          "others": 1.5779,
+          "spread": 2.17657,
+          "use": "typical"
+        },
+        "some": {
+          "author": 1.20611,
+          "others": 2.09256,
+          "spread": 2.36739,
+          "use": "typical"
+        },
+        "each": {
+          "author": 0.0,
+          "others": 0.37367,
+          "spread": 1.00727,
+          "use": "typical"
+        },
+        "every": {
+          "author": 3.72828,
+          "others": 0.98805,
+          "spread": 1.69835,
+          "use": "more"
+        },
+        "either": {
+          "author": 0.0,
+          "others": 0.24022,
+          "spread": 0.82519,
+          "use": "typical"
+        },
+        "both": {
+          "author": 0.62539,
+          "others": 0.47973,
+          "spread": 1.13735,
+          "use": "typical"
+        },
+        "many": {
+          "author": 0.64599,
+          "others": 0.66066,
+          "spread": 1.32023,
+          "use": "typical"
+        },
+        "much": {
+          "author": 1.22671,
+          "others": 1.40507,
+          "spread": 1.96659,
+          "use": "typical"
+        },
+        "more": {
+          "author": 1.74216,
+          "others": 2.1958,
+          "spread": 2.29422,
+          "use": "typical"
+        },
+        "most": {
+          "author": 0.58072,
+          "others": 0.89,
+          "spread": 1.58758,
+          "use": "typical"
+        },
+        "few": {
+          "author": 0.0,
+          "others": 0.54262,
+          "spread": 1.23403,
+          "use": "typical"
+        },
+        "less": {
+          "author": 0.0,
+          "others": 0.32713,
+          "spread": 0.99732,
+          "use": "typical"
+        },
+        "least": {
+          "author": 1.20611,
+          "others": 0.3015,
+          "spread": 0.9303,
+          "use": "typical"
+        },
+        "several": {
+          "author": 0.0,
+          "others": 0.2542,
+          "spread": 0.86778,
+          "use": "typical"
+        },
+        "enough": {
+          "author": 0.0,
+          "others": 0.51575,
+          "spread": 1.183,
+          "use": "typical"
+        },
+        "only": {
+          "author": 2.52217,
+          "others": 1.67793,
+          "spread": 2.05302,
+          "use": "typical"
+        },
+        "something": {
+          "author": 1.22671,
+          "others": 0.49713,
+          "spread": 1.11639,
+          "use": "typical"
+        },
+        "anything": {
+          "author": 0.58072,
+          "others": 0.52386,
+          "spread": 1.17419,
+          "use": "typical"
+        },
+        "everything": {
+          "author": 0.0,
+          "others": 0.28955,
+          "spread": 0.93769,
+          "use": "typical"
+        },
+        "someone": {
+          "author": 0.0,
+          "others": 0.02924,
+          "spread": 0.42111,
+          "use": "typical"
+        },
+        "anyone": {
+          "author": 0.0,
+          "others": 0.06093,
+          "spread": 0.50118,
+          "use": "typical"
+        },
+        "everyone": {
+          "author": 0.0,
+          "others": 0.02146,
+          "spread": 0.34598,
+          "use": "typical"
+        },
+        "is": {
+          "author": 4.37081,
+          "others": 6.16637,
+          "spread": 6.57909,
+          "use": "typical"
+        },
+        "are": {
+          "author": 1.16144,
+          "others": 2.2598,
+          "spread": 3.03375,
+          "use": "typical"
+        },
+        "was": {
+          "author": 24.89859,
+          "others": 13.17351,
+          "spread": 7.62661,
+          "use": "more"
+        },
+        "were": {
+          "author": 4.3296,
+          "others": 3.83725,
+          "spread": 3.4601,
+          "use": "typical"
+        },
+        "be": {
+          "author": 3.07882,
+          "others": 5.48379,
+          "spread": 4.30622,
+          "use": "typical"
+        },
+        "been": {
+          "author": 5.06148,
+          "others": 2.68372,
+          "spread": 2.95484,
+          "use": "typical"
+        },
+        "being": {
+          "author": 0.0,
+          "others": 0.85917,
+          "spread": 1.47358,
+          "use": "typical"
+        },
+        "am": {
+          "author": 1.87271,
+          "others": 1.23742,
+          "spread": 2.42915,
+          "use": "typical"
+        },
+        "have": {
+          "author": 6.84831,
+          "others": 4.96673,
+          "spread": 4.73867,
+          "use": "typical"
+        },
+        "has": {
+          "author": 0.58072,
+          "others": 1.3126,
+          "spread": 2.59191,
+          "use": "typical"
+        },
+        "had": {
+          "author": 14.41135,
+          "others": 7.5519,
+          "spread": 6.18163,
+          "use": "typical"
+        },
+        "having": {
+          "author": 0.62539,
+          "others": 0.44799,
+          "spread": 1.12358,
+          "use": "typical"
+        },
+        "do": {
+          "author": 0.64599,
+          "others": 2.29854,
+          "spread": 2.81243,
+          "use": "typical"
+        },
+        "does": {
+          "author": 0.0,
+          "others": 0.37314,
+          "spread": 1.11575,
+          "use": "typical"
+        },
+        "did": {
+          "author": 4.88972,
+          "others": 1.68261,
+          "spread": 2.43886,
+          "use": "more"
+        },
+        "doing": {
+          "author": 0.0,
+          "others": 0.20027,
+          "spread": 0.7761,
+          "use": "typical"
+        },
+        "done": {
+          "author": 0.0,
+          "others": 0.58744,
+          "spread": 1.3871,
+          "use": "typical"
+        },
+        "before": {
+          "author": 1.78683,
+          "others": 1.69253,
+          "spread": 2.11471,
+          "use": "typical"
+        },
+        "after": {
+          "author": 1.80744,
+          "others": 1.29339,
+          "spread": 1.85917,
+          "use": "typical"
+        },
+        "since": {
+          "author": 1.27139,
+          "others": 0.25397,
+          "spread": 0.80886,
+          "use": "more"
+        },
+        "until": {
+          "author": 0.64599,
+          "others": 0.32233,
+          "spread": 0.98543,
+          "use": "typical"
+        },
+        "till": {
+          "author": 0.0,
+          "others": 0.35687,
+          "spread": 1.06963,
+          "use": "typical"
+        },
+        "during": {
+          "author": 0.0,
+          "others": 0.2643,
+          "spread": 0.87347,
+          "use": "typical"
+        },
+        "again": {
+          "author": 0.58072,
+          "others": 1.62881,
+          "spread": 2.10248,
+          "use": "typical"
+        },
+        "already": {
+          "author": 0.62539,
+          "others": 0.26806,
+          "spread": 0.93264,
+          "use": "typical"
+        },
+        "always": {
+          "author": 1.93798,
+          "others": 0.68374,
+          "spread": 1.39628,
+          "use": "typical"
+        },
+        "often": {
+          "author": 0.0,
+          "others": 0.34961,
+          "spread": 1.02373,
+          "use": "typical"
+        },
+        "sometimes": {
+          "author": 0.0,
+          "others": 0.37887,
+          "spread": 1.18352,
+          "use": "typical"
+        },
+        "seldom": {
+          "author": 0.0,
+          "others": 0.07966,
+          "spread": 0.51703,
+          "use": "typical"
+        },
+        "rarely": {
+          "author": 0.0,
+          "others": 0.00434,
+          "spread": 0.23877,
+          "use": "typical"
+        },
+        "usually": {
+          "author": 0.0,
+          "others": 0.06897,
+          "spread": 0.53287,
+          "use": "typical"
+        },
+        "ever": {
+          "author": 0.0,
+          "others": 1.04457,
+          "spread": 2.04661,
+          "use": "typical"
+        },
+        "now": {
+          "author": 1.87271,
+          "others": 2.52513,
+          "spread": 2.7021,
+          "use": "typical"
+        },
+        "soon": {
+          "author": 0.0,
+          "others": 0.76628,
+          "spread": 1.47794,
+          "use": "typical"
+        },
+        "once": {
+          "author": 2.4775,
+          "others": 0.81984,
+          "spread": 1.43967,
+          "use": "typical"
+        },
+        "together": {
+          "author": 0.0,
+          "others": 0.36551,
+          "spread": 1.09607,
+          "use": "typical"
+        },
+        "away": {
+          "author": 0.0,
+          "others": 1.03007,
+          "spread": 1.66617,
+          "use": "typical"
+        },
+        "back": {
+          "author": 0.0,
+          "others": 0.98347,
+          "spread": 1.75648,
+          "use": "typical"
+        },
+        "well": {
+          "author": 0.64599,
+          "others": 1.6997,
+          "spread": 2.36473,
+          "use": "typical"
+        },
+        "far": {
+          "author": 1.20611,
+          "others": 0.59704,
+          "spread": 1.27231,
+          "use": "typical"
+        }
+      },
+      "calibration": {
+        "250": {
+          "segments": 6,
+          "passages": 28,
+          "author": {
+            "frequent_words": 0.65568,
+            "lexical_avoidance": 0.85264,
+            "orthography": 0.86138,
+            "paragraph": 0.77477,
+            "paragraph_cadence": 0.83172,
+            "punctuation": 0.86479,
+            "rhetoric_moves": 0.87468,
+            "sentence": 0.77791,
+            "stance": 0.83537,
+            "syntax_texture": 0.77311
+          },
+          "author_spread": 0.03349,
+          "others": {
+            "frequent_words": 0.50566,
+            "lexical_avoidance": 0.84271,
+            "orthography": 0.67875,
+            "paragraph": 0.68927,
+            "paragraph_cadence": 0.69519,
+            "punctuation": 0.75407,
+            "rhetoric_moves": 0.83678,
+            "sentence": 0.6811,
+            "stance": 0.65026,
+            "syntax_texture": 0.7239
+          },
+          "others_spread": 0.03811
+        },
+        "500": {
+          "segments": 3,
+          "passages": 28,
+          "author": {
+            "frequent_words": 0.67669,
+            "lexical_avoidance": 0.82201,
+            "orthography": 0.83207,
+            "paragraph": 0.76109,
+            "paragraph_cadence": 0.81417,
+            "punctuation": 0.84758,
+            "rhetoric_moves": 0.84541,
+            "sentence": 0.78266,
+            "stance": 0.80981,
+            "syntax_texture": 0.78154
+          },
+          "author_spread": 0.03244,
+          "others": {
+            "frequent_words": 0.50228,
+            "lexical_avoidance": 0.836,
+            "orthography": 0.62268,
+            "paragraph": 0.6511,
+            "paragraph_cadence": 0.7138,
+            "punctuation": 0.68794,
+            "rhetoric_moves": 0.77225,
+            "sentence": 0.66508,
+            "stance": 0.56468,
+            "syntax_texture": 0.66972
+          },
+          "others_spread": 0.04279
+        },
+        "1000": {
+          "segments": 0,
+          "passages": 28,
+          "author": {
+            "frequent_words": 0.66553,
+            "lexical_avoidance": 0.80682,
+            "orthography": 0.79022,
+            "paragraph": 0.77741,
+            "paragraph_cadence": 0.77057,
+            "punctuation": 0.82961,
+            "rhetoric_moves": 0.8054,
+            "sentence": 0.76781,
+            "stance": 0.74307,
+            "syntax_texture": 0.76913
+          },
+          "author_spread": 0.04189,
+          "others": {
+            "frequent_words": 0.50065,
+            "lexical_avoidance": 0.80823,
+            "orthography": 0.56508,
+            "paragraph": 0.56605,
+            "paragraph_cadence": 0.60683,
+            "punctuation": 0.58624,
+            "rhetoric_moves": 0.72878,
+            "sentence": 0.63052,
+            "stance": 0.46488,
+            "syntax_texture": 0.65573
+          },
+          "others_spread": 0.04892
+        },
+        "2000": {
+          "segments": 0,
+          "passages": 28,
+          "author": {
+            "frequent_words": 0.70313,
+            "lexical_avoidance": 0.77737,
+            "orthography": 0.76186,
+            "paragraph": 0.76928,
+            "paragraph_cadence": 0.734,
+            "punctuation": 0.81704,
+            "rhetoric_moves": 0.78141,
+            "sentence": 0.75126,
+            "stance": 0.71774,
+            "syntax_texture": 0.74295
+          },
+          "author_spread": 0.0449,
+          "others": {
+            "frequent_words": 0.5041,
+            "lexical_avoidance": 0.77378,
+            "orthography": 0.4341,
+            "paragraph": 0.48656,
+            "paragraph_cadence": 0.52846,
+            "punctuation": 0.51571,
+            "rhetoric_moves": 0.65854,
+            "sentence": 0.55208,
+            "stance": 0.37456,
+            "syntax_texture": 0.54946
+          },
+          "others_spread": 0.04879
+        }
+      }
+    }
+  },
+  "targets": {
+    "orthography": {
+      "spelling_variant": null,
+      "spelling_notes": "Evidence is mixed. Preserve the source spelling when rewriting and stay consistent within a document.",
+      "contractions": {
+        "frequency": "rare",
+        "max_rate_per_1000w": 1.4,
+        "preferred_rate_per_1000w": 0.0
+      },
+      "oxford_comma": {
+        "preference": "often",
+        "signal": 0.613,
+        "strictness": "soft"
+      },
+      "italics": "Use italics for the quoted text of letters, as in the excerpts."
+    },
+    "punctuation": {
+      "commas_per_1000w": {
+        "min": 80.0,
+        "max": 115.0
+      },
+      "semicolons_per_1000w": {
+        "min": 11.0,
+        "max": 22.0
+      },
+      "em_dashes_per_1000w": {
+        "min": 7.0,
+        "max": 16.0
+      },
+      "colons_per_1000w": {
+        "min": 0.0,
+        "max": 2.0
+      },
+      "questions_per_1000w": {
+        "min": 1.0,
+        "max": 5.5
+      },
+      "exclamations_per_1000w": {
+        "min": 0.0,
+        "max": 2.0
+      },
+      "parentheses_per_1000w": {
+        "min": 0.0,
+        "max": 0.0
+      },
+      "ellipses_per_1000w": {
+        "min": 0.0,
+        "max": 0.0
+      },
+      "notes": "Semicolons and em dashes are both baseline features and should not be stripped out as presumed AI tells."
+    },
+    "sentence": {
+      "length_mean": {
+        "min": 14.0,
+        "max": 20.0
+      },
+      "length_stdev": {
+        "min": 11.0,
+        "max": 17.0
+      },
+      "length_distribution": {
+        "<10": {
+          "min": 0.35,
+          "max": 0.5
+        },
+        "10-17": {
+          "min": 0.12,
+          "max": 0.25
+        },
+        "18-25": {
+          "min": 0.1,
+          "max": 0.2
+        },
+        "26-40": {
+          "min": 0.1,
+          "max": 0.2
+        },
+        ">40": {
+          "min": 0.05,
+          "max": 0.14
+        }
+      },
+      "notes": "Match the distribution, not only the mean: many very short sentences alternate with long periodic ones."
+    },
+    "paragraph": {
+      "length_sentences_distribution": {
+        "1": {
+          "min": 0.12,
+          "max": 0.28
+        },
+        "2-3": {
+          "min": 0.12,
+          "max": 0.28
+        },
+        "4-5": {
+          "min": 0.12,
+          "max": 0.28
+        },
+        "6-8": {
+          "min": 0.2,
+          "max": 0.4
+        },
+        ">8": {
+          "min": 0.03,
+          "max": 0.18
+        }
+      },
+      "one_sentence_paragraph_rate": {
+        "min": 0.12,
+        "max": 0.28,
+        "warn_above": 0.3
+      },
+      "notes": "One-sentence paragraphs are normal for this author at about 20 percent. Warn only when the rate clearly exceeds that baseline."
+    },
+    "lexical": {
+      "formality": "high",
+      "informal_slang_per_1000w": {
+        "min": 0.0,
+        "max": 0.0
+      },
+      "intensifiers_per_1000w": {
+        "min": 3.0,
+        "max": 8.0
+      },
+      "emotional_adjectives_per_1000w": {
+        "min": 0.0,
+        "max": 1.5
+      },
+      "negation": {
+        "not_per_1000w": {
+          "min": 13.0,
+          "max": 23.0
+        },
+        "no_per_1000w": {
+          "min": 3.0,
+          "max": 9.0
+        },
+        "nor_per_1000w": {
+          "min": 0.0,
+          "max": 3.0
+        }
+      },
+      "notes": "The low emotional-adjective count is detector-dependent; excerpts do use charged adjectives such as wretched, dismal and impious."
+    },
+    "semantics": {
+      "abstraction_level": "medium",
+      "imagery": "often",
+      "notes": "Excerpts pair concrete objects (lamp, ink, clock, dust, door) with abstract states such as grief, horror and dread."
+    },
+    "persona": {
+      "point_of_view": "first_person_singular",
+      "tense": "Past-tense narration with present-tense remarks from the narrating moment.",
+      "tone": [
+        "formal",
+        "confessional",
+        "ominous",
+        "controlled"
+      ],
+      "first_person_rate_per_1000w": {
+        "min": 55.0,
+        "max": 82.0
+      },
+      "second_person_rate_per_1000w": {
+        "min": 2.0,
+        "max": 7.5
+      },
+      "third_person_rate_per_1000w": {
+        "min": 12.0,
+        "max": 28.0
+      },
+      "hedge_rate_per_1000w": {
+        "min": 2.0,
+        "max": 6.0
+      },
+      "booster_rate_per_1000w": {
+        "min": 0.0,
+        "max": 2.5
+      },
+      "directive_rate_per_1000w": {
+        "min": 1.0,
+        "max": 5.5
+      },
+      "reader_address": "sometimes",
+      "pronoun_preferences": {
+        "default_set": null,
+        "allowed_sets": [
+          "she/her",
+          "he/him",
+          "they/them"
+        ],
+        "avoid_sets": [],
+        "strictness": "soft",
+        "notes": "The author's own pronouns are unknown. Narrators use I/me/my; for characters, follow the pronouns established in the text."
+      }
+    },
+    "rhetoric_moves": {
+      "claim_rate": {
+        "min": 0.0,
+        "max": 1.0
+      },
+      "evidence_rate": {
+        "min": 0.0,
+        "max": 1.0
+      },
+      "counterpoint_rate": {
+        "min": 3.0,
+        "max": 7.5
+      },
+      "concession_rate": {
+        "min": 0.5,
+        "max": 3.5
+      },
+      "synthesis_rate": {
+        "min": 0.0,
+        "max": 1.0
+      },
+      "claim_evidence_ratio": {
+        "min": 0.0,
+        "max": 1.0
+      }
+    },
+    "epistemic_profile": {
+      "speculative_rate": {
+        "min": 3.5,
+        "max": 8.5
+      },
+      "probabilistic_rate": {
+        "min": 0.0,
+        "max": 0.5
+      },
+      "assertive_rate": {
+        "min": 0.0,
+        "max": 2.5
+      },
+      "directive_rate": {
+        "min": 1.0,
+        "max": 5.5
+      }
+    },
+    "paragraph_cadence": {
+      "opening_sentence_length_mean": {
+        "min": 8.0,
+        "max": 14.0
+      },
+      "closing_sentence_length_mean": {
+        "min": 16.0,
+        "max": 26.0
+      }
+    },
+    "discourse_markers": {
+      "start_rate_per_1000w": {
+        "min": 0.0,
+        "max": 0.5
+      },
+      "mid_rate_per_1000w": {
+        "min": 2.0,
+        "max": 5.5
+      }
+    },
+    "repetition": {
+      "bigram_repeat_rate": {
+        "min": 0.02,
+        "max": 0.045
+      },
+      "trigram_repeat_rate": {
+        "min": 0.0,
+        "max": 0.006
+      }
+    },
+    "syntax_texture": {
+      "subordinate_clause_rate": {
+        "min": 9.0,
+        "max": 16.0
+      },
+      "parenthetical_rate": {
+        "min": 0.0,
+        "max": 0.5
+      },
+      "appositive_rate": {
+        "min": 7.0,
+        "max": 14.0
+      }
+    }
+  },
+  "lexicon": {
+    "prefer_words": [
+      "upon",
+      "beneath",
+      "chamber",
+      "beheld",
+      "arose",
+      "wretched",
+      "singular",
+      "perceived",
+      "nor",
+      "lest"
+    ],
+    "prefer_phrases": [
+      "did not",
+      "had never",
+      "had not",
+      "have not since",
+      "it had never",
+      "there came",
+      "through which"
+    ],
+    "synonym_preferences": [
+      {
+        "prefer": "upon",
+        "instead_of": "on",
+        "strictness": "medium",
+        "basis": "The measured count of 'on' is zero, while 'upon' recurs throughout the excerpts."
+      },
+      {
+        "prefer": "beneath",
+        "instead_of": "under",
+        "strictness": "soft",
+        "basis": "The measured count of 'under' is zero, while 'beneath' recurs in the excerpts."
+      },
+      {
+        "prefer": "although",
+        "instead_of": "though",
+        "strictness": "soft",
+        "basis": "'Although' is measured at 0.91 per 1000 words and 'though' at zero."
+      },
+      {
+        "prefer": "did not",
+        "instead_of": "didn't",
+        "strictness": "high",
+        "basis": "'Did not' is a validated phrase, and no true contractions appear in the excerpts."
+      }
+    ],
+    "avoid_words": [],
+    "avoid_words_soft": [
+      "can",
+      "just",
+      "like",
+      "get",
+      "new",
+      "people",
+      "also",
+      "other",
+      "good",
+      "see",
+      "make",
+      "back",
+      "want",
+      "way",
+      "really",
+      "right",
+      "being",
+      "day",
+      "going",
+      "off",
+      "got",
+      "life",
+      "world",
+      "while",
+      "best",
+      "love",
+      "home",
+      "look",
+      "use",
+      "used",
+      "part",
+      "around",
+      "better",
+      "find",
+      "does",
+      "under",
+      "during",
+      "game",
+      "school",
+      "each",
+      "without",
+      "end",
+      "show",
+      "big",
+      "feel",
+      "sure",
+      "team",
+      "ever",
+      "family",
+      "please",
+      "put",
+      "money",
+      "free",
+      "someone",
+      "away",
+      "number",
+      "city",
+      "days",
+      "play",
+      "company",
+      "doing",
+      "few",
+      "let",
+      "real",
+      "called",
+      "different",
+      "done",
+      "however",
+      "getting",
+      "government",
+      "group",
+      "looking",
+      "public",
+      "top",
+      "women",
+      "business",
+      "care",
+      "start",
+      "system",
+      "person",
+      "today",
+      "change",
+      "enough",
+      "everything",
+      "live",
+      "making",
+      "point",
+      "told",
+      "bad",
+      "hard",
+      "mean",
+      "support",
+      "tell",
+      "including",
+      "music",
+      "states",
+      "based",
+      "believe",
+      "call",
+      "men",
+      "therefore",
+      "okay"
+    ],
+    "avoid_phrases": [],
+    "notes": "No lexicon_hints were supplied, so there are no hard avoids. Soft avoids are general-register words absent from the corpus; 'okay' is added only as a slang example consistent with the zero slang rate. Topic-bound absences such as 'government' and 'school' are left out. Do not force preferred words into every sentence."
+  },
+  "templates": {
+    "sentence_openers": [
+      {
+        "pattern": "It had never [past participle or complement].",
+        "frequency": "sometimes",
+        "basis": "measured"
+      },
+      {
+        "pattern": "It bore no [noun].",
+        "frequency": "sometimes",
+        "basis": "measured"
+      },
+      {
+        "pattern": "There was [noun phrase].",
+        "frequency": "sometimes",
+        "basis": "measured"
+      },
+      {
+        "pattern": "Upon the [ordinal or time], I [past verb].",
+        "frequency": "sometimes",
+        "basis": "measured and excerpts"
+      },
+      {
+        "pattern": "I [past verb]. I [past verb].",
+        "frequency": "often",
+        "basis": "excerpts"
+      }
+    ],
+    "transition_openers": [],
+    "transition_guidance": "No sentence-initial transition markers were measured. Place markers such as 'indeed', 'rather' and 'meanwhile' mid-sentence, set off by commas.",
+    "syntactic_patterns": [
+      {
+        "name": "negation_then_correction",
+        "pattern": "It was not [X]. It was [Y].",
+        "frequency": "sometimes",
+        "example": "It was not in the case. It had never been in the case."
+      },
+      {
+        "name": "asyndetic_series",
+        "pattern": "the [adjective], the [adjective], the [adjective] [noun]",
+        "frequency": "sometimes",
+        "example": "the slow, the patient, the innumerable whisper of the tide"
+      },
+      {
+        "name": "polysyndetic_chain",
+        "pattern": "[clause], and [clause], and [clause]",
+        "frequency": "often",
+        "example": "the snow upon the step was smooth, and the gate was barred, and the dog had given no sign"
+      },
+      {
+        "name": "semicolon_accumulation",
+        "pattern": "[short clause]; [short clause]; [short clause].",
+        "frequency": "often",
+        "example": "I was poor; I wrote a fair hand; I asked no questions."
+      },
+      {
+        "name": "dash_interruption",
+        "pattern": "[clause]—[self-correction or intensification]—[clause]",
+        "frequency": "often",
+        "example": "in the hope—in the wild, the impious, the inexpressible hope—that there would be another"
+      },
+      {
+        "name": "delayed_preposition_opening",
+        "pattern": "Of [topic] I [verb] [object].",
+        "frequency": "sometimes",
+        "example": "Of the origin of Valdemar Orne I could learn nothing"
+      }
+    ],
+    "paragraph_moves": [
+      {
+        "name": "short_open_long_close",
+        "steps": [
+          "Open with a brief declarative sentence.",
+          "Accumulate physical detail through coordinated clauses.",
+          "Close with a longer sentence that turns or deepens the unease."
+        ],
+        "frequency": "often"
+      },
+      {
+        "name": "short_reveal",
+        "steps": [
+          "Build through long sentences.",
+          "End on a run of brief declaratives that gives the revelation."
+        ],
+        "frequency": "sometimes",
+        "example": "I knew that coast. I had known it from my infancy. It was our own."
+      }
+    ],
+    "rhetorical_moves": [
+      {
+        "name": "protested_reliability",
+        "description": "The narrator insists on calm, sanity or accuracy before an uncanny claim.",
+        "frequency": "sometimes"
+      },
+      {
+        "name": "question_to_self_or_reader",
+        "description": "A direct question introduces a confession or realization.",
+        "frequency": "sometimes"
+      },
+      {
+        "name": "qualified_uncertainty",
+        "description": "Mid-sentence qualifiers such as 'it may be', 'I think' and 'as it seemed' temper a statement.",
+        "frequency": "sometimes"
+      },
+      {
+        "name": "refrain",
+        "description": "A key phrase is repeated deliberately for dread or emphasis.",
+        "frequency": "sometimes"
+      }
+    ]
+  },
+  "controls": {
+    "priority_order": [
+      "preserve_meaning",
+      "hard_constraints",
+      "persona_and_point_of_view",
+      "sentence_rhythm",
+      "punctuation",
+      "syntax_and_rhetoric",
+      "lexicon",
+      "repetition"
+    ],
+    "strictness": {
+      "overall": "medium",
+      "persona": "high",
+      "orthography": "medium",
+      "punctuation": "medium",
+      "sentence_rhythm": "medium",
+      "lexicon": "medium",
+      "rhetoric": "low"
+    },
+    "rewrite_policy": {
+      "preserve_facts": true,
+      "preserve_names_and_numbers": true,
+      "preserve_quoted_text": true,
+      "allow_sentence_split_merge": true,
+      "allow_paragraph_reflow": true,
+      "allow_new_plot_facts": false,
+      "reuse_corpus_sentences": false
+    },
+    "genre_scope": {
+      "primary": "fiction",
+      "out_of_scope_guidance": "For non-fiction, reduce archaic diction and first-person density unless the user asks for the full gothic voice."
+    },
+    "humanizer_variance": {
+      "enabled": false,
+      "seed": 0,
+      "max_ops_per_1000w": 2.0,
+      "allowed_ops": [
+        "swap_transition",
+        "drop_filler"
+      ]
+    }
+  },
+  "validators": {
+    "scoring_weights": {
+      "sentence_distribution": 0.2,
+      "punctuation": 0.15,
+      "persona_stance": 0.2,
+      "lexicon": 0.15,
+      "syntax_texture": 0.1,
+      "paragraph_rhythm": 0.1,
+      "rhetoric_epistemic": 0.05,
+      "repetition": 0.05
+    },
+    "pass_threshold": 0.75,
+    "minimum_words_for_rate_checks": 500,
+    "checks": [
+      {
+        "id": "no_contractions",
+        "rule": "Narration contains no contractions; possessives are exempt.",
+        "severity": "high"
+      },
+      {
+        "id": "no_parentheses_or_ellipses",
+        "rule": "Parentheses and ellipses are absent.",
+        "severity": "medium"
+      },
+      {
+        "id": "sentence_mix",
+        "rule": "35 to 50 percent of sentences are under 10 words, and 5 to 14 percent exceed 40 words.",
+        "severity": "medium"
+      },
+      {
+        "id": "semicolon_range",
+        "rule": "Semicolons fall between 11 and 22 per 1000 words.",
+        "severity": "medium"
+      },
+      {
+        "id": "em_dash_range",
+        "rule": "Em dashes fall between 7 and 16 per 1000 words.",
+        "severity": "medium"
+      },
+      {
+        "id": "first_person_range",
+        "rule": "In first-person fiction, first-person pronouns fall between 55 and 82 per 1000 words.",
+        "severity": "medium"
+      },
+      {
+        "id": "one_sentence_paragraphs",
+        "rule": "Warn if the one-sentence paragraph rate exceeds 0.3, against a baseline of 0.2.",
+        "severity": "low"
+      },
+      {
+        "id": "transition_position",
+        "rule": "Sentence-initial transition markers stay at or below 0.5 per 1000 words.",
+        "severity": "medium"
+      },
+      {
+        "id": "repetition_ceiling",
+        "rule": "Bigram repeat rate stays at or below 0.045 and trigram repeat rate at or below 0.006.",
+        "severity": "low"
+      },
+      {
+        "id": "soft_avoid_words",
+        "rule": "Flag words in lexicon.avoid_words_soft for review; do not fail automatically.",
+        "severity": "low"
+      }
+    ]
+  },
+  "derived_instructions": {
+    "system_style": "- Write as a formal, confessional first-person narrator, in past tense with occasional present-tense remarks.\n- Alternate very short declaratives with long periodic sentences; about 43 percent of sentences are under 10 words and 9 percent exceed 40.\n- Open paragraphs briefly (about 8 to 14 words on average) and close them longer (about 16 to 26).\n- Join clauses with commas, 'and' and semicolons; use em dashes for interruption and self-correction.\n- Do not use contractions, parentheses, ellipses or slang.\n- Prefer 'upon' to 'on' and 'beneath' to 'under'.\n- Use negation and correction often: say what a thing was not, then what it was.\n- Place discourse markers mid-sentence, not at the start.\n- Express uncertainty through phrases such as 'it may be' or 'as it seemed', not through probabilities.\n- Address the reader directly only sometimes, and use questions sparingly.\n- Keep about one paragraph in five to a single sentence.\n- Repeat phrases only as deliberate refrains.\n- Keep spelling consistent within a document; the author's regional variant is undetermined.",
+    "rewrite_prompt": "Rewrite the text below in the profiled author's style. Preserve its meaning, facts, names, numbers and quoted text, and add no new plot facts. Follow these rules:\n{{system_style}}\n\nStrictness: {{strictness}}\nGenre: {{genre}}\n\nText:\n{{input_text}}\n\nReturn only the rewritten text.",
+    "generation_prompt": "Write an original {{genre}} piece of about {{word_count}} words on {{topic}} in the profiled author's style. Follow these rules:\n{{system_style}}\n\nPoint of view: {{point_of_view}}\nRequired elements: {{required_elements}}\nSpelling variant: {{spelling_variant}}\n\nDo not reuse sentences, characters or plots from the source corpus. Return only the finished piece."
+  }
+}

@@ -34,13 +34,19 @@ import statistics
 import math
 import atexit
 import textwrap
+from functools import partial
 from pathlib import Path
 import copy
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import requests
 
+import claude_code_llm
+
+import rewrite_checks
+import style_profile
 from utils import (
+    SENT_SPLIT_RE,
     approx_rate_per_1000_words,
     histogram,
     safe_mean,
@@ -50,8 +56,17 @@ from utils import (
     words,
 )
 from common import (
+    LLM_CONFIG_FILENAME,
+    LLM_ROSTER_FILENAME,
+    SettingsError,
+    config_available,
+    connection_problems,
+    read_config_json,
+    read_llm_settings,
+    resolve_llm_config_path,
     resolve_path_prefer_cwd,
     resolve_required_path,
+    settings_message,
 )
 
 
@@ -73,7 +88,6 @@ HUMANIZER_GUIDELINES_FILENAME = "general-guidelines.md"
 HUMANIZER_CACHE_FILENAME = "humanizer_rules.cache.json"
 TUNABLES_FILENAME = "config.tunables.json"
 AVOID_LIST_FILENAME = "config.avoid.txt"
-LLM_ROSTER_FILENAME = "config.llm.roster.json"
 EMOJI_SUBSTITUTIONS_FILENAME = "emoji-substitutions.json"
 EM_DASH_CHAR = "—"
 EMOJI_RE = re.compile(
@@ -266,11 +280,31 @@ HTML_PLACEHOLDER_RE = re.compile(r"\[\[HTML_BLOCK_\d+\]\]")
 INLINE_MATH_PLACEHOLDER_RE = re.compile(r"\[\[INLINE_MATH_\d+\]\]")
 DISPLAY_MATH_PLACEHOLDER_RE = re.compile(r"\[\[DISPLAY_MATH_\d+\]\]")
 HTML_ENTITY_PLACEHOLDER_RE = re.compile(r"\[\[HTML_ENTITY_\d+\]\]")
+# Elements whose whole content is data or markup rather than prose to rewrite.
+HTML_VERBATIM_RE = re.compile(
+    r"<(script|style|pre|code|svg|math|table|blockquote)(?:\s[^>]*)?>.*?</\1\s*>", re.I | re.S
+)
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+HTML_ANY_TAG_RE = re.compile(r"<[A-Za-z/][^>]*>")
+MATH_ENVIRONMENT_RE = re.compile(r"\\begin\{([^}]+)\}.*?\\end\{\1\}", re.S)
+MATH_DOUBLE_DOLLAR_RE = re.compile(r"\$\$.+?\$\$", re.S)
+MATH_BRACKET_RE = re.compile(r"\\\[.*?\\\]", re.S)
+# A formula between two lines that hold only `$`, as chat exports write it.
+MATH_DOLLAR_LINES_RE = re.compile(r"^[ \t]*\$[ \t]*\n(?:[ \t]*[^\s$][^\n$]*\n)+[ \t]*\$[ \t]*$", re.M)
+MATH_PAREN_RE = re.compile(r"\\\(.*?\\\)", re.S)
+DOLLAR_TOKEN_RE = re.compile(r"\\.|\$", re.S)
+PARAGRAPH_GAP_RE = re.compile(r"\r?\n(?:[ \t]*\r?\n)+")
+SENTENCE_END_RE = re.compile(r"[.!?…][\"'”’)\]]*$")
+BLANK_LINE_RE = re.compile(r"\n[ \t]*\r?\n")
+# Lines that start an element of their own: list items, table rows, headings and placeholders.
+ELEMENT_LINE_RE = re.compile(r"[ \t]*(?:[-*+]\s|\d+[.)]\s|\||#{1,8}\s|\[\[)")
+LINE_INDENT_RE = re.compile(r"(?m)^[ \t]*(?=\S)")
+FENCE_OPEN_RE = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})")
 QUOTE_SPAN_RE = re.compile(r"\"([^\"]+)\"", re.S)
 QUOTE_SPAN_CURLY_RE = re.compile(r"“([^”]+)”", re.S)
 QUOTE_PLACEHOLDER_RE = re.compile(r"\[\[QUOTE_\d+\]\]")
 
-SECTION_HEADING_RE = re.compile(r"^###\s+(\d+\\.)?\s*(.+)$")
+SECTION_HEADING_RE = re.compile(r"^###\s+(\d+\.)?\s*(.+)$")
 WORDS_TO_WATCH_RE = re.compile(r"^\*\*Words to watch:\*\*\s*(.+)$")
 PROBLEM_RE = re.compile(r"^\*\*Problem:\*\*\s*(.+)$")
 
@@ -1393,10 +1427,24 @@ def compute_variance_aware_factor(
     return max(min_factor, max_factor - (max_factor - min_factor) * t)
 
 
-# Function: Decide whether to forbid em dashes.
-def should_forbid_em_dashes(tunables: Dict[str, Any] | None) -> bool:
+# Function: Decide whether the author's measured habits override the general writing rules.
+def respects_author_habits(tunables: Dict[str, Any] | None) -> bool:
     mandatory = tunables.get("humanizer_mandatory", {}) if isinstance(tunables, dict) else {}
-    return bool(mandatory.get("avoid_em_dashes", False))
+    return not isinstance(mandatory, dict) or mandatory.get("respect_author_habits", True) is not False
+
+
+# Function: Decide whether em dashes are removed.
+def should_forbid_em_dashes(tunables: Dict[str, Any] | None, fingerprint: Dict[str, Any] | None = None) -> bool:
+    mandatory = tunables.get("humanizer_mandatory", {}) if isinstance(tunables, dict) else {}
+    if not mandatory.get("avoid_em_dashes", False):
+        return False
+    if not respects_author_habits(tunables):
+        return True
+    # An author who measurably uses em dashes keeps them.
+    conflicts = tunables.get("humanizer_conflicts", {})
+    keep_rate = conflicts.get("em_dash_keep_rate", 0.5) if isinstance(conflicts, dict) else 0.5
+    rate = get_nested_value(fingerprint or {}, ["measurements", "punctuation", "rates_per_1000w", "em_dashes"])
+    return not (isinstance(rate, (int, float)) and rate > 0 and rate >= float(keep_rate))
 
 
 # Function: Decide whether to normalize double quotes.
@@ -2173,22 +2221,16 @@ def enforce_local_spelling_guarded(
         return text, 0
     guarded_text, base64_map = strip_base64_images(text)
     guarded_text, frozen_map = mask_non_voice_blocks(guarded_text)
-    guarded_text, html_map = mask_html(guarded_text)
-    guarded_text, math_map = mask_math_notation(guarded_text)
-    guarded_text, entity_map = mask_html_entities(guarded_text)
-    guarded_text, inline_code_map = mask_inline_code(guarded_text)
+    guarded_text, code_block_map = mask_fenced_code_blocks(guarded_text)
+    guarded_text, markup_maps = mask_markup_regions(guarded_text)
     quote_map: Dict[str, str] = {}
     if preserve_multiword_quotes:
         guarded_text, quote_map = mask_quoted_passages(guarded_text)
     guarded_text, citation_map = mask_inline_citations(guarded_text)
     guarded_text, replacements = enforce_local_spelling(guarded_text, locale, rules)
-    guarded_text = restore_placeholders(guarded_text, citation_map)
-    guarded_text = restore_placeholders(guarded_text, quote_map)
-    guarded_text = restore_placeholders(guarded_text, inline_code_map)
-    guarded_text = restore_placeholders(guarded_text, entity_map)
-    guarded_text = restore_placeholders(guarded_text, math_map)
-    guarded_text = restore_placeholders(guarded_text, html_map)
-    guarded_text = restore_placeholders(guarded_text, frozen_map)
+    guarded_text = restore_masked_regions(
+        guarded_text, [frozen_map, code_block_map, *markup_maps, quote_map, citation_map]
+    )
     guarded_text = restore_base64_images(guarded_text, base64_map, find_base64_placeholders(guarded_text))
     return guarded_text, replacements
 
@@ -2200,7 +2242,7 @@ def is_heading_or_list_line(text: str) -> bool:
         return False
     if stripped.startswith("#") or stripped.startswith(">"):
         return True
-    if re.match(r"([-*+]|\\d+[.)])\\s+", stripped):
+    if re.match(r"([-*+]|\d+[.)])\s+", stripped):
         return True
     return False
 
@@ -2310,16 +2352,19 @@ def dedupe_redundant_prose_blocks(
     lookback_blocks: int = 20,
     max_drop_ratio: float = 0.15,
 ) -> tuple[str, int]:
-    blocks = split_markdown_blocks(markdown)
-    if not blocks:
-        return markdown, 0
+    # Kept blocks stay exactly where they are: a paragraph's indentation can tie it to a list item.
+    spans = markdown_block_spans(markdown)
     kept: List[str] = []
     recent: List[str] = []
     dropped = 0
-    max_drops = max(1, int(len(blocks) * max_drop_ratio))
-    for block in blocks:
+    max_drops = max(1, int(len(spans) * max_drop_ratio))
+    pos = 0
+    for start, end, _is_code in spans:
+        block = markdown[start:end]
+        placed_block = markdown[pos:end]
+        pos = end
         if dropped >= max_drops or not is_prose_dedupe_candidate(block, min_words):
-            kept.append(block)
+            kept.append(placed_block)
             canon = canonicalize_prose_block(block)
             if canon:
                 recent.append(canon)
@@ -2328,7 +2373,7 @@ def dedupe_redundant_prose_blocks(
             continue
         canon = canonicalize_prose_block(block)
         if not canon:
-            kept.append(block)
+            kept.append(placed_block)
             continue
         is_dup = False
         for prev in reversed(recent[-lookback_blocks:]):
@@ -2342,12 +2387,11 @@ def dedupe_redundant_prose_blocks(
         if is_dup:
             dropped += 1
             continue
-        kept.append(block)
+        kept.append(placed_block)
         recent.append(canon)
         if len(recent) > lookback_blocks:
             recent = recent[-lookback_blocks:]
-    merged = "\n\n".join(s.strip() for s in kept if s.strip()).strip()
-    return merged, dropped
+    return "".join(kept) + markdown[pos:], dropped
 
 
 # Function: Reduce long unordered-list runs by grouping adjacent bullets.
@@ -2357,17 +2401,15 @@ def throttle_unordered_list_density(
     group_size: int = 2,
     joiner: str = "; ",
 ) -> tuple[str, int, int]:
-    blocks = split_markdown_blocks(markdown)
-    if not blocks:
-        return markdown, 0, 0
-    out_blocks: List[str] = []
+    parts: List[str] = []
     run_count = 0
     merged_items = 0
-    for block in blocks:
-        if is_code_block(block):
-            out_blocks.append(block)
+    pos = 0
+    for start, end, is_code in markdown_block_spans(markdown):
+        if is_code:
             continue
-        lines = block.splitlines()
+        runs_before = run_count
+        lines = markdown[start:end].splitlines()
         i = 0
         out_lines: List[str] = []
         while i < len(lines):
@@ -2397,9 +2439,10 @@ def throttle_unordered_list_density(
                 out_lines.append(f"{indent}- {joiner.join(chunk)}")
             merged_items += max(0, len(run) - ((len(run) + group_size - 1) // group_size))
             i = j
-        out_blocks.append("\n".join(out_lines).strip("\n"))
-    merged = "\n\n".join(s.strip() for s in out_blocks if s.strip()).strip()
-    return merged, run_count, merged_items
+        if run_count > runs_before:
+            parts.extend((markdown[pos:start], "\n".join(out_lines)))
+            pos = end
+    return "".join(parts) + markdown[pos:], run_count, merged_items
 
 
 # Function: Apply removed emoji punctuation.
@@ -3580,9 +3623,42 @@ def mask_quoted_passages(text: str) -> tuple[str, Dict[str, str]]:
 def restore_placeholders(text: str, mapping: Dict[str, str]) -> str:
     if not mapping:
         return text
-    for placeholder, original in mapping.items():
+    # A later placeholder can contain an earlier one, so undo them newest first.
+    for placeholder, original in reversed(list(mapping.items())):
         if placeholder in text:
             text = text.replace(placeholder, original)
+    return text
+
+
+# Function: Separate a leading YAML (`---`) or TOML (`+++`) metadata block from the document.
+def split_front_matter(text: str) -> tuple[str, str]:
+    lines = text.splitlines(keepends=True)
+    fence = lines[0].rstrip() if lines else ""
+    if fence not in ("---", "+++"):
+        return "", text
+    has_key = False
+    for i, line in enumerate(lines[1:], start=1):
+        content = line.rstrip()
+        if content == fence or (fence == "---" and content == "..."):
+            # A thematic break followed by prose is not metadata.
+            if not has_key:
+                break
+            # Blank lines after the block go with it, because rewriting trims them.
+            end = i + 1
+            while end < len(lines) and not lines[end].strip():
+                end += 1
+            return "".join(lines[:end]), "".join(lines[end:])
+        if not content and not has_key:
+            break
+        has_key = has_key or ":" in content or "=" in content
+    return "", text
+
+
+# Function: Restore several masking passes.
+def restore_masked_regions(text: str, mappings: List[Dict[str, str]]) -> str:
+    # `mappings` is in masking order; undo the passes in reverse so nested regions come back.
+    for mapping in reversed(mappings):
+        text = restore_placeholders(text, mapping)
     return text
 
 
@@ -3876,11 +3952,11 @@ def analyze_markdown_style(text: str) -> Dict[str, Any]:
                     cap = sum(1 for w in wlist if w[0].isupper())
                     if cap / max(1, len(wlist)) >= 0.6:
                         headings_title_case += 1
-            if re.match(r"^\\s*[-*+]\\s+", line) or re.match(r"^\\s*\\d+\\.\\s+", line):
+            if re.match(r"^\s*[-*+]\s+", line) or re.match(r"^\s*\d+\.\s+", line):
                 list_total += 1
-                if re.match(r"^\\s*[-*+]\\s+\\*\\*[^*]+:\\*\\*", line) or re.match(r"^\\s*\\d+\\.\\s+\\*\\*[^*]+:\\*\\*", line):
+                if re.match(r"^\s*[-*+]\s+\*\*[^*]+:\*\*", line) or re.match(r"^\s*\d+\.\s+\*\*[^*]+:\*\*", line):
                     inline_header_list += 1
-            bold_count += len(re.findall(r"\\*\\*[^*]+\\*\\*", line))
+            bold_count += len(re.findall(r"\*\*[^*]+\*\*", line))
             word_count += len(words(line))
 
     return {
@@ -3956,6 +4032,9 @@ def filter_humanizer_rules(
             validated_phrases.add(item["phrase"].lower())
 
     preferred_set = preferred_words | preferred_phrases | synonym_keys | transition_top | opener_top | validated_phrases
+    author_profile = style_profile.usable_profile(fingerprint)
+    if author_profile is not None and respects_author_habits(tunables):
+        preferred_set |= set(style_profile.word_habits(author_profile, limit=1000)["uses_more_than_most_writers"])
 
     persona = fingerprint.get("targets", {}).get("persona", {}) if isinstance(fingerprint, dict) else {}
     pronouns = persona.get("pronoun_preferences", {}) if isinstance(persona, dict) else {}
@@ -3969,7 +4048,7 @@ def filter_humanizer_rules(
     if isinstance(tunables, dict):
         mandatory = tunables.get("humanizer_mandatory", {})
         if isinstance(mandatory, dict):
-            em_dash_forbidden = bool(mandatory.get("avoid_em_dashes", False))
+            em_dash_forbidden = should_forbid_em_dashes(tunables, fingerprint)
             emoji_policy = mandatory.get("emoji_policy")
     heading_case_mode, heading_case_by_level, _preserve_name_case = get_heading_case_normalization_conf(tunables)
     deterministic_heading_case = (
@@ -4010,7 +4089,7 @@ def filter_humanizer_rules(
         for w in words:
             if not w:
                 continue
-            parts = re.split(r"/|\\bor\\b", w)
+            parts = re.split(r"/|\bor\b", w)
             for part in parts:
                 part = _normalize_lexicon_token(part)
                 if part:
@@ -4157,66 +4236,83 @@ def is_code_block(block: str) -> bool:
     return False
 
 
-# Function: Split text into words while preserving separators.
-def split_words_preserve(text: str) -> List[str]:
-    return re.findall(r"\S+", text)
+# Function: Locate paragraphs and fenced code blocks.
+def markdown_block_spans(text: str) -> List[tuple[int, int, bool]]:
+    # Return (start, end, is_code) for every block. Spans start at the beginning of a line, so they
+    # include its indentation, and leave out trailing whitespace.
+    spans: List[tuple[int, int, bool]] = []
+
+    # Function: Add a span without its trailing whitespace.
+    def add(start: int, end: int, is_code: bool) -> None:
+        end = start + len(text[start:end].rstrip())
+        if end > start:
+            spans.append((start, end, is_code))
+
+    pos = 0
+    for fence_start, fence_end in [*fenced_code_ranges(text), (len(text), len(text))]:
+        for gap in PARAGRAPH_GAP_RE.finditer(text, pos, fence_start):
+            add(pos, gap.start(), False)
+            pos = gap.end()
+        add(pos, fence_start, False)
+        add(fence_start, fence_end, True)
+        pos = fence_end
+    return spans
 
 
-# Function: Split sentences for chunking.
-def split_sentences_for_chunking(text: str) -> List[str]:
-    lines = text.splitlines()
-    sentences: List[str] = []
-    buffer: List[str] = []
-    for line in lines:
-        if LIST_LINE_RE.match(line):
-            if buffer:
-                sentences.extend(split_sentences(" ".join(buffer)))
-                buffer = []
-            sentences.append(line.strip())
-        else:
-            if line.strip():
-                buffer.append(line.strip())
-    if buffer:
-        sentences.extend(split_sentences(" ".join(buffer)))
-    return [s for s in sentences if s.strip()]
+# Function: Cut a document into the smallest pieces a chunk may consist of.
+def split_into_units(markdown: str, split_on: str, max_chars: int, max_input_tokens: int) -> List[str]:
+    # Each unit keeps the whitespace in front of it, so joining the units gives the document back.
+    # Only a fenced code block over the budget is changed: it becomes several fenced blocks.
+    units: List[str] = []
+    pos = 0
 
+    # Function: End the current unit.
+    def end_unit(end: int) -> None:
+        nonlocal pos
+        end = pos + len(markdown[pos:end].rstrip())
+        if end > pos:
+            units.append(markdown[pos:end])
+            pos = end
 
-# Function: Split a block into units based on the chosen strategy.
-def split_block_units(block: str, split_on: str, max_chars: int, max_input_tokens: int) -> tuple[List[str], str]:
-    if is_code_block(block):
-        if estimate_tokens_for_text(block) <= max_input_tokens:
-            return [block], "\n\n"
-        return split_oversize_block(block, estimate_tokens_for_text, max_input_tokens), "\n\n"
+    # Function: Cut between words.
+    def end_words(start: int, end: int) -> None:
+        for word in re.compile(r"\S+").finditer(markdown, start, end):
+            end_unit(word.end())
 
-    if LIST_LINE_RE.search(block):
-        units = [ln.strip() for ln in block.splitlines() if ln.strip()]
-        refined: List[str] = []
-        for unit in units:
-            if len(unit) > max_chars:
-                refined.extend(split_words_preserve(unit))
-            else:
-                refined.append(unit)
-        return refined, "\n"
-
-    mode = split_on if split_on in ("paragraph", "sentence", "word") else "sentence"
-    if mode == "paragraph":
-        if len(block) <= max_chars:
-            return [block], "\n\n"
-        # Fallback to sentence mode for oversized paragraphs.
-        mode = "sentence"
-
-    if mode == "sentence":
-        sentences = split_sentences_for_chunking(block)
-        units: List[str] = []
-        for sent in sentences:
-            if len(sent) > max_chars:
-                units.extend(split_words_preserve(sent))
-            else:
-                units.append(sent)
-        return units, " "
-
-    # Word-level splitting (last resort)
-    return split_words_preserve(block), " "
+    for start, end, is_code in markdown_block_spans(markdown):
+        block = markdown[start:end]
+        if is_code:
+            first, *rest = split_oversize_block(block, estimate_tokens_for_text, max_input_tokens)
+            units.append(markdown[pos:start] + first)
+            units.extend("\n\n" + part for part in rest)
+            pos = end
+            continue
+        if len(block) <= max_chars and (split_on == "paragraph" or block.lstrip().startswith("|")):
+            end_unit(end)
+            continue
+        # Cut before list items and similar lines, then after sentences, then between words.
+        starts = [start]
+        for line in re.compile(r"\n").finditer(markdown, start, end):
+            if ELEMENT_LINE_RE.match(markdown, line.end(), end):
+                starts.append(line.end())
+        for element_start, element_end in zip(starts, [*starts[1:], end]):
+            is_element = ELEMENT_LINE_RE.match(markdown, element_start, element_end)
+            if is_element and element_end - element_start <= max_chars:
+                end_unit(element_end)
+                continue
+            if split_on == "word" and not is_element:
+                end_words(element_start, element_end)
+                continue
+            sentence_start = element_start
+            gaps = [gap.span() for gap in SENT_SPLIT_RE.finditer(markdown, element_start, element_end)]
+            for gap_start, gap_end in [*gaps, (element_end, element_end)]:
+                if re.fullmatch(r"\s*\d+\.", markdown[sentence_start:gap_start]):
+                    continue  # The number of a list item is not a sentence.
+                if gap_start - sentence_start > max_chars:
+                    end_words(sentence_start, gap_start)
+                end_unit(gap_start)
+                sentence_start = gap_end
+    return units
 
 
 # Function: Mask inline code.
@@ -4244,62 +4340,166 @@ def find_inline_code_placeholders(text: str) -> List[str]:
     return re.findall(r"\[\[INLINE_CODE_\d+\]\]", text)
 
 
+# Function: Locate fenced code blocks.
+def fenced_code_ranges(text: str) -> List[tuple[int, int]]:
+    # Return character ranges of fenced code, including fences opened on a list-marker line.
+    ranges: List[tuple[int, int]] = []
+    start: int | None = None
+    fence = ""
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        if start is None:
+            opener = FENCE_OPEN_RE.match(line)
+            if opener:
+                start = pos
+                fence = opener.group(1)
+        else:
+            stripped = line.strip()
+            if len(stripped) >= len(fence) and not stripped.strip(fence[0]):
+                ranges.append((start, pos + len(line)))
+                start = None
+        pos += len(line)
+    if start is not None:
+        ranges.append((start, pos))
+    return ranges
+
+
+# Function: Mask fenced code blocks.
+def mask_fenced_code_blocks(text: str) -> tuple[str, Dict[str, str]]:
+    # Replace fenced code with placeholders to preserve verbatim.
+    mapping: Dict[str, str] = {}
+    out: List[str] = []
+    last = 0
+    for start, end in fenced_code_ranges(text):
+        block = text[start:end].rstrip("\r\n")
+        placeholder = f"[[CODE_BLOCK_{len(mapping)}]]"
+        mapping[placeholder] = block
+        out.extend((text[last:start], placeholder))
+        last = start + len(block)
+    out.append(text[last:])
+    return "".join(out), mapping
+
+
+# Function: Replace pattern matches with placeholders.
+def mask_pattern(
+    text: str,
+    pattern: re.Pattern[str],
+    make_placeholder: Callable[[str], str],
+    allow_blank_lines: bool = False,
+) -> str:
+    # Skip matches that pair a delimiter inside a code fence with one outside it, and
+    # (by default) matches that run past a paragraph: both would swallow unrelated prose.
+    fences = fenced_code_ranges(text)
+    out: List[str] = []
+    last = 0
+    pos = 0
+    while True:
+        match = pattern.search(text, pos)
+        if not match:
+            break
+        start, end = match.span()
+        # Indentation belongs to the list item around the match.
+        start += len(match.group(0)) - len(match.group(0).lstrip())
+        crosses_fence = any((lo <= start < hi) != (lo < end <= hi) for lo, hi in fences)
+        if crosses_fence or (not allow_blank_lines and BLANK_LINE_RE.search(match.group(0))):
+            pos = start + 1
+            continue
+        out.extend((text[last:start], make_placeholder(text[start:end])))
+        last = pos = end
+    out.append(text[last:])
+    return "".join(out)
+
+
 # Function: Mask html.
 def mask_html(text: str) -> tuple[str, Dict[str, str]]:
     # Replace HTML blocks and tags with placeholders to preserve verbatim.
     mapping: Dict[str, str] = {}
-    counter = 0
 
     # Function: Create placeholder.
     def make_placeholder(block: str) -> str:
-        nonlocal counter
-        placeholder = f"[[HTML_BLOCK_{counter}]]"
+        placeholder = f"[[HTML_BLOCK_{len(mapping)}]]"
         mapping[placeholder] = block
-        counter += 1
         return placeholder
 
-    # Function: Replacement helper for block.
-    def repl_block(match: re.Match[str]) -> str:
-        return make_placeholder(match.group(0))
-
-    # Mask block elements first.
-    text = re.sub(r"(?is)<(script|style|table|pre|code|svg|math|div|section|article|header|footer|nav|aside)[^>]*>.*?</\\1>", repl_block, text)
-    # Mask HTML comments.
-    text = re.sub(r"(?is)<!--.*?-->", repl_block, text)
+    # Mask elements whose content is data or markup. Layout elements (div, section, ...)
+    # hold prose, so only their tags are masked below.
+    text = mask_pattern(text, HTML_VERBATIM_RE, make_placeholder, allow_blank_lines=True)
+    text = mask_pattern(text, HTML_COMMENT_RE, make_placeholder, allow_blank_lines=True)
     # Mask any remaining tags (avoid matching inequalities like <10).
-    text = re.sub(r"(?is)<[A-Za-z/][^>]*>", repl_block, text)
+    text = mask_pattern(text, HTML_ANY_TAG_RE, make_placeholder)
     return text, mapping
+
+
+# Function: Locate dollar-delimited math.
+def dollar_math_ranges(text: str) -> List[tuple[int, int]]:
+    # Pandoc rule, so currency is not math: the opening $ touches the formula on its right,
+    # the closing $ touches it on its left and is not followed by a digit. Pairs stay within
+    # one paragraph, and code fences are skipped because $ marks variables there.
+    ranges: List[tuple[int, int]] = []
+    prose_start = 0
+    for fence_start, fence_end in [*fenced_code_ranges(text), (len(text), len(text))]:
+        prose = text[prose_start:fence_start]
+        breaks = [match.span() for match in BLANK_LINE_RE.finditer(prose)]
+        starts = [0, *(end for _, end in breaks)]
+        ends = [*(start for start, _ in breaks), len(prose)]
+        for start, end in zip(starts, ends):
+            paragraph = prose[start:end]
+            base = prose_start + start
+            opened: int | None = None
+            for token in DOLLAR_TOKEN_RE.finditer(paragraph):
+                if token.group(0) != "$":
+                    continue
+                at = token.start()
+                before = paragraph[at - 1:at] if at else ""
+                after = paragraph[at + 1:at + 2]
+                closes = bool(before) and not before.isspace() and before != "$" and after != "$" and not after.isdigit()
+                if opened is not None and closes:
+                    ranges.append((base + opened, base + at + 1))
+                    opened = None
+                elif after and not after.isspace() and after != "$":
+                    opened = at
+        prose_start = fence_end
+    return ranges
 
 
 # Function: Mask math notation.
 def mask_math_notation(text: str) -> tuple[str, Dict[str, str]]:
     # Replace LaTeX-style math with placeholders to preserve verbatim.
     mapping: Dict[str, str] = {}
-    counter_inline = 0
-    counter_display = 0
+    counters = {"DISPLAY": 0, "INLINE": 0}
 
-    # Function: Replacement helper for display.
-    def repl_display(match: re.Match[str]) -> str:
-        nonlocal counter_display
-        placeholder = f"[[DISPLAY_MATH_{counter_display}]]"
-        mapping[placeholder] = match.group(0)
-        counter_display += 1
+    # Function: Create placeholder.
+    def make_placeholder(kind: str, block: str) -> str:
+        placeholder = f"[[{kind}_MATH_{counters[kind]}]]"
+        mapping[placeholder] = block
+        counters[kind] += 1
         return placeholder
 
-    # Function: Replacement helper for inline.
-    def repl_inline(match: re.Match[str]) -> str:
-        nonlocal counter_inline
-        placeholder = f"[[INLINE_MATH_{counter_inline}]]"
-        mapping[placeholder] = match.group(0)
-        counter_inline += 1
-        return placeholder
+    display = partial(make_placeholder, "DISPLAY")
+    inline = partial(make_placeholder, "INLINE")
+    text = mask_pattern(text, MATH_ENVIRONMENT_RE, display, allow_blank_lines=True)
+    text = mask_pattern(text, MATH_DOUBLE_DOLLAR_RE, display)
+    text = mask_pattern(text, MATH_BRACKET_RE, display)
+    text = mask_pattern(text, MATH_DOLLAR_LINES_RE, display)
+    text = mask_pattern(text, MATH_PAREN_RE, inline)
+    out: List[str] = []
+    last = 0
+    for start, end in dollar_math_ranges(text):
+        out.extend((text[last:start], inline(text[start:end])))
+        last = end
+    out.append(text[last:])
+    return "".join(out), mapping
 
-    text = re.sub(r"(?s)\\begin\\{[^}]+\\}.*?\\end\\{[^}]+\\}", repl_display, text)
-    text = re.sub(r"(?s)\\$\\$.*?\\$\\$", repl_display, text)
-    text = re.sub(r"(?s)\\\[.*?\\\]", repl_display, text)
-    text = re.sub(r"(?s)\\\(.*?\\\)", repl_inline, text)
-    text = re.sub(r"(?s)\\$(?:\\\\\\$|[^$])+\\$", repl_inline, text)
-    return text, mapping
+
+# Function: Mask markup that must stay verbatim.
+def mask_markup_regions(text: str) -> tuple[str, List[Dict[str, str]]]:
+    # Inline code goes first so that tags, entities and $ inside it are not read as markup.
+    # Undo with restore_masked_regions, which needs the mappings in this order.
+    mappings: List[Dict[str, str]] = []
+    for mask in (mask_inline_code, mask_html, mask_math_notation, mask_html_entities):
+        text, mapping = mask(text)
+        mappings.append(mapping)
+    return text, mappings
 
 
 # Function: Mask html entities.
@@ -4320,103 +4520,100 @@ def mask_html_entities(text: str) -> tuple[str, Dict[str, str]]:
     return stripped, mapping
 
 
-# Function: Split an oversized markdown block safely.
-def split_oversize_block(
-    block: str,
-    estimate_tokens_fn,
-    max_input_tokens: int,
-    depth: int = 0,
-    max_depth: int = 50
-) -> List[str]:
-    # Recursively split blocks that exceed token limits, respecting code fences.
-    if estimate_tokens_fn(block) <= max_input_tokens:
+# Function: Split an oversized fenced code block.
+def split_oversize_block(block: str, estimate_tokens_fn, max_input_tokens: int) -> List[str]:
+    # Cut between lines and give every part its own fences, at the column of the original ones.
+    lines = block.splitlines()
+    opening = FENCE_OPEN_RE.match(lines[0]) if lines else None
+    if not opening or len(lines) <= 2 or estimate_tokens_fn(block) <= max_input_tokens:
         return [block]
-    if depth >= max_depth:
-        # Failsafe: avoid infinite recursion; return the block as-is.
-        return [block]
-
-    if is_code_block(block):
-        # Preserve fences while splitting code content line-by-line.
-        lines = block.splitlines()
-        if len(lines) <= 2:
-            return [block]
-        opener = lines[0]
-        fence = opener.strip()[:3]
-        content = lines[1:-1] if lines[-1].strip().startswith(fence) else lines[1:]
-        chunks: List[str] = []
-        current: List[str] = []
-        for line in content:
-            current.append(line)
-            candidate = "\n".join([opener] + current + [fence])
-            if estimate_tokens_fn(candidate) > max_input_tokens and len(current) > 1:
-                current.pop()
-                chunks.append("\n".join([opener] + current + [fence]))
-                current = [line]
-        if current:
-            chunks.append("\n".join([opener] + current + [fence]))
-        return chunks
-
-    mid = len(block) // 2
-    # Prefer splitting on a newline; fall back to a hard split if needed.
-    split_idx = block.rfind("\n", 0, mid)
-    if split_idx == -1:
-        split_idx = block.find("\n", mid)
-    if split_idx == -1:
-        split_idx = mid
-    left = block[:split_idx].rstrip()
-    right = block[split_idx:].lstrip()
-    if not left or not right:
-        split_idx = max(1, mid)
-        left = block[:split_idx].rstrip()
-        right = block[split_idx:].lstrip()
-    if left == block or right == block:
-        split_idx = max(1, mid)
-        left = block[:split_idx].rstrip()
-        right = block[split_idx:].lstrip()
-    if not left and not right:
-        return [block]
+    fence = opening.group(1)
+    # After a list marker ("- ```py"), later parts continue the item instead of starting a new one.
+    indent = re.sub(r"\S", " ", lines[0][:opening.start(1)])
+    opener, next_opener = lines[0], indent + lines[0][opening.start(1):]
+    last = lines[-1].strip()
+    is_closed = len(last) >= len(fence) and not last.strip(fence[0])
+    closer = lines[-1] if is_closed else indent + fence
     chunks: List[str] = []
-    if left:
-        chunks.extend(split_oversize_block(left, estimate_tokens_fn, max_input_tokens, depth + 1, max_depth))
-    if right:
-        chunks.extend(split_oversize_block(right, estimate_tokens_fn, max_input_tokens, depth + 1, max_depth))
+    current: List[str] = []
+    for line in lines[1:-1] if is_closed else lines[1:]:
+        candidate = "\n".join([opener, *current, line, closer])
+        if current and estimate_tokens_fn(candidate) > max_input_tokens:
+            chunks.append("\n".join([opener, *current, closer]))
+            opener, current = next_opener, []
+        current.append(line)
+    chunks.append("\n".join([opener, *current, closer]))
     return chunks
+
+
+# Function: Split text between two paragraphs.
+def split_between_paragraphs(text: str) -> tuple[str, str, str] | None:
+    # Return (left, separator, right) for the paragraph break nearest the middle, if there is one.
+    # A break does not count inside a code fence, before indented text (it belongs to the list
+    # item above) or right after a heading (a heading alone gives the model no context).
+    fences = fenced_code_ranges(text)
+    gaps: List[tuple[int, int]] = []
+    for gap in PARAGRAPH_GAP_RE.finditer(text):
+        start, end = gap.span()
+        if not text[:start].strip() or not text[end:].strip() or text[end] in " \t":
+            continue
+        if any(lo <= start and end <= hi for lo, hi in fences):
+            continue
+        if text[text.rfind("\n", 0, start) + 1:start].lstrip().startswith("#"):
+            continue
+        gaps.append((start, end))
+    if not gaps:
+        return None
+    start, end = min(gaps, key=lambda gap: abs(gap[0] + gap[1] - len(text)))
+    left = text[:start].rstrip()
+    return left, text[len(left):end], text[end:]
+
+
+# Function: Split a chunk the model could not rewrite.
+def split_for_recovery(text: str) -> tuple[str, str, str] | None:
+    # Return (left, separator, right), cutting between paragraphs or, failing that, before a list
+    # item or after a sentence. Never cut inside a sentence: half of one cannot be rewritten safely.
+    parts = split_between_paragraphs(text)
+    if parts:
+        return parts
+    fences = fenced_code_ranges(text)
+    gaps: List[tuple[int, int]] = []
+    for gap in re.finditer(r"\s+", text):
+        start, end = gap.span()
+        if start == 0 or end == len(text) or BLANK_LINE_RE.search(gap.group(0)):
+            continue
+        if any(lo <= start < hi for lo, hi in fences):
+            continue
+        line = text[text.rfind("\n", 0, start) + 1:start].strip()
+        before_item = "\n" in gap.group(0) and LIST_LINE_RE.match(text[end:end + 20])
+        after_sentence = (
+            SENTENCE_END_RE.search(line)
+            and not re.fullmatch(r"\d+\.", line)
+            and not text[end].islower()
+        )
+        if before_item or after_sentence:
+            gaps.append((start, end))
+    if not gaps:
+        return None
+    start, end = min(gaps, key=lambda gap: abs(gap[0] + gap[1] - len(text)))
+    return text[:start], text[start:end], text[end:]
 
 
 # Function: Enforce minimum chunks.
 def enforce_min_chunks(markdown: str, chunks: List[str], min_chunks: int) -> List[str]:
+    # Split the largest chunks between paragraphs until the minimum is reached. Smaller pieces would
+    # give the model too little context; a document with too few paragraphs simply gets fewer chunks.
     if min_chunks <= 1:
         return chunks
-    work = [c for c in chunks if isinstance(c, str) and c.strip()]
-    if len(work) >= min_chunks:
-        return work
-    if not work:
-        work = [markdown]
-    # Split the largest chunk until we reach the minimum or can no longer split.
+    work = [c for c in chunks if isinstance(c, str) and c.strip()] or [markdown]
     while len(work) < min_chunks:
-        idx = max(range(len(work)), key=lambda i: len(work[i]))
-        block = work.pop(idx)
-        if not block.strip():
-            work.insert(idx, block)
+        for idx in sorted(range(len(work)), key=lambda i: len(work[i]), reverse=True):
+            parts = split_between_paragraphs(work[idx])
+            if parts:
+                work[idx:idx + 1] = [parts[0], parts[1] + parts[2]]
+                break
+        else:
             break
-        max_tokens = max(1, estimate_tokens_for_text(block) // 2)
-        parts = split_oversize_block(block, estimate_tokens_for_text, max_tokens)
-        if len(parts) <= 1:
-            mid = len(block) // 2
-            split_idx = block.rfind("\n", 0, mid)
-            if split_idx == -1:
-                split_idx = block.find("\n", mid)
-            if split_idx == -1:
-                split_idx = mid
-            left = block[:split_idx].rstrip()
-            right = block[split_idx:].lstrip()
-            parts = [p for p in (left, right) if p]
-        if len(parts) <= 1:
-            work.insert(idx, block)
-            break
-        for part in reversed(parts):
-            if part.strip():
-                work.insert(idx, part)
     return [c for c in work if c.strip()]
 
 
@@ -4428,7 +4625,8 @@ def chunk_markdown(
     max_input_tokens_override: int | None = None,
     split_on: str = "sentence"
 ) -> List[str]:
-    # Chunk by paragraph with a fixed character budget derived from prompt overhead.
+    # Fill chunks up to a fixed character budget derived from prompt overhead. Each chunk keeps the
+    # whitespace in front of it, so "".join(chunks) gives the document back (see unwrap_chunk).
     # build_messages_fn signature is expected to be (md_chunk, style_feedback, for_estimate).
     base_messages = build_messages_fn("", None, True)
     base_tokens = estimate_tokens_for_messages(base_messages)
@@ -4437,46 +4635,37 @@ def chunk_markdown(
         max_input_tokens = max(200, min(max_input_tokens, max_input_tokens_override))
     max_chars = max_input_tokens * 4
 
-    blocks = split_markdown_blocks(markdown)
     chunks: List[str] = []
-    current = ""
+    current: List[str] = []
+    current_chars = 0
+    for unit in split_into_units(markdown, split_on, max_chars, max_input_tokens):
+        if current and current_chars + len(unit) > max_chars:
+            chunks.append("".join(current))
+            current, current_chars = [], 0
+        current.append(unit)
+        current_chars += len(unit)
+    if current:
+        chunks.append("".join(current))
+    return chunks
 
-    # Function: Flush data.
-    def flush() -> None:
-        nonlocal current
-        if current.strip():
-            chunks.append(current.strip())
-        current = ""
 
-    for block in blocks:
-        if not block.strip():
-            continue
-        # Split by the requested unit (paragraph/sentence/word) with fallback if a unit is oversized.
-        units, joiner = split_block_units(block.strip(), split_on, max_chars, max_input_tokens)
-        if not units:
-            continue
-        for idx, unit in enumerate(units):
-            sep = ""
-            if current:
-                sep = "\n\n" if idx == 0 else joiner
-            candidate = current + sep + unit if current else unit
-            if len(candidate) > max_chars and current:
-                flush()
-                candidate = unit
-            if len(candidate) > max_chars and not current:
-                # Failsafe: force-split oversized unit at word level.
-                fallback_units = split_words_preserve(unit)
-                for word in fallback_units:
-                    sep2 = "" if not current else " "
-                    cand2 = current + sep2 + word if current else word
-                    if len(cand2) > max_chars and current:
-                        flush()
-                        cand2 = word
-                    current = cand2
-                continue
-            current = candidate
-    flush()
-    return [c for c in chunks if c.strip()]
+# Function: Take off the whitespace that places a chunk in the document.
+def unwrap_chunk(chunk: str) -> tuple[str, str, str]:
+    # Return (gap, indent, text): the whitespace up to the first line, the indentation all lines
+    # have in common (a chunk from inside a nested list), and the text for the model.
+    lead = chunk[:len(chunk) - len(chunk.lstrip())]
+    gap = lead[:lead.rfind("\n") + 1] if "\n" in lead else lead
+    text = chunk[len(gap):]
+    indent = os.path.commonprefix(LINE_INDENT_RE.findall(text))
+    return gap, indent, re.sub(rf"(?m)^{indent}(?=[ \t]*\S)", "", text) if indent else text
+
+
+# Function: Put a rewritten chunk back in its place.
+def rewrap_chunk(gap: str, indent: str, text: str, rewritten: str) -> str:
+    # Models often trim their answer, so the first line gets the indentation it had in `text`.
+    lead = text[:len(text) - len(text.lstrip())]
+    return gap + re.sub(r"(?m)^(?=[ \t]*\S)", indent, lead + rewritten.strip())
+
 
 # Function: Detect likely English spelling variant in text.
 def detect_english_spelling_variant(text: str) -> Dict[str, Any]:
@@ -4858,6 +5047,11 @@ def compute_style_compliance(
     output_text: str
 ) -> Dict[str, Any]:
     # Compare output measurements to fingerprint measurements and return score + deltas.
+    profile = style_profile.usable_profile(fingerprint)
+    if profile is not None:
+        measured, values = style_profile.measured_values(output_text, compute_measurements)
+        return {**style_profile.compare(fingerprint, profile, values), "output_measurements": measured}
+    # Fingerprints made before author profiles existed keep the original scoring.
     fp_meas = fingerprint.get("measurements", {}) if isinstance(fingerprint, dict) else {}
     validators = fingerprint.get("validators", {}) if isinstance(fingerprint, dict) else {}
     weights = validators.get("weights", {}) if isinstance(validators, dict) else {}
@@ -5149,7 +5343,12 @@ def compliance_metric_instruction(metric: str, actual: Any, target: Any) -> str:
         "sentence_length_histogram": "Adjust sentence length distribution; split or combine sentences while preserving meaning.",
         "paragraph_length_histogram": "Adjust paragraph rhythm; redistribute sentences across paragraphs without adding claims.",
         "one_sentence_paragraph_rate": "Adjust one-sentence paragraph frequency to better match the fingerprint.",
+        "frequent_words": "Use the words in use_more more often and those in use_less less often, only where the meaning stays exactly the same.",
     }
+    if metric.startswith("sentence_words."):
+        return f"{direction or 'Adjust sentence lengths.'} This is the share of sentences with {metric.split('.', 1)[1].replace('_', ' ')} words; split or combine sentences while preserving meaning."
+    if metric.startswith("paragraph_sentences."):
+        return f"{direction or 'Adjust paragraph lengths.'} This is the share of paragraphs with {metric.split('.', 1)[1].replace('_', ' ')} sentences; redistribute sentences without adding claims."
     if metric.startswith("punctuation."):
         return f"{direction or 'Adjust punctuation frequency.'} Match the author's punctuation rate without changing meaning."
     if metric.startswith("orthography.contractions_rate"):
@@ -5157,11 +5356,11 @@ def compliance_metric_instruction(metric: str, actual: Any, target: Any) -> str:
     if metric.startswith("orthography."):
         return f"{direction or 'Adjust orthographic signal.'} Preserve required spelling and punctuation rules."
     if metric.startswith("stance."):
-        return f"{direction or 'Adjust stance markers.'} Tune hedging, boosting, or pronoun-like stance markers to match the target."
+        return f"{direction or 'Adjust stance markers.'} Tune hedging, boosting, or pronoun-like stance markers to match the target. Do not make any statement more or less certain than the source."
     if metric.startswith("rhetoric_moves."):
         return f"{direction or 'Adjust rhetorical moves.'} Rebalance claim, evidence, concession, counterpoint, or synthesis phrasing without adding facts."
     if metric.startswith("epistemic_profile."):
-        return f"{direction or 'Adjust certainty level.'} Tune speculative/probabilistic/assertive/directive language."
+        return f"{direction or 'Adjust certainty level.'} Tune speculative/probabilistic/assertive/directive language. Do not make any statement more or less certain than the source."
     if metric.startswith("paragraph_cadence."):
         return f"{direction or 'Adjust paragraph cadence.'} Revise opening and closing sentence lengths while preserving claims."
     if metric.startswith("syntax_texture."):
@@ -5204,24 +5403,162 @@ def build_response_style_diagnostics(text: str, max_items: int = 3) -> Dict[str,
     }
 
 
+# Function: Read one on/off switch from the tunables; everything is on unless switched off.
+def tunable_enabled(tunables: Dict[str, Any] | None, section: str, key: str = "enabled") -> bool:
+    conf = tunables.get(section) if isinstance(tunables, dict) else None
+    return not (isinstance(conf, dict) and conf.get(key) is False)
+
+
+KEEP_FITTING_DEFAULTS = {"min_words": 500, "min_corpus_segments": 10, "min_probability": 0.97, "max_spreads_away": 3.0}
+
+
+# Function: Read how clearly a passage must fit before it is left alone.
+def get_keep_fitting_bar(tunables: Dict[str, Any] | None) -> Dict[str, float]:
+    conf = tunables.get("keep_fitting") if isinstance(tunables, dict) else None
+    given = conf if isinstance(conf, dict) else {}
+    return {
+        key: float(given[key]) if isinstance(given.get(key), (int, float)) and not isinstance(given.get(key), bool) else default
+        for key, default in KEEP_FITTING_DEFAULTS.items()
+    }
+
+
+# Function: Put placeholders in place of passages that clearly read like the author already.
+def keep_fitting_passages(
+    text: str,
+    fingerprint: Dict[str, Any],
+    bar: Dict[str, float],
+    must_change: Callable[[str], bool],
+) -> tuple[str, Dict[str, str], List[Dict[str, Any]]]:
+    profile = style_profile.usable_profile(fingerprint)
+    if profile is None:
+        return text, {}, []
+    number = max((int(re.search(r"\d+", found).group()) for found in FROZEN_BLOCK_RE.findall(text)), default=-1) + 1
+    kept: Dict[str, str] = {}
+    report: List[Dict[str, Any]] = []
+    parts: List[str] = []
+    at = 0
+    for start, end in rewrite_checks.prose_passages(text, int(bar["min_words"])):
+        passage = text[start:end].rstrip()
+        voice = filter_author_voice_text(passage)
+        fit = style_profile.already_fits(fingerprint, profile, style_profile.text_values(voice, compute_measurements), bar)
+        if fit is None or must_change(passage):
+            continue
+        placeholder = f"[[FROZEN_BLOCK_{number + len(kept)}]]"
+        kept[placeholder] = passage
+        tokens = voice.split()
+        report.append({
+            "placeholder": placeholder, "words": len(words(voice)), **fit,
+            "starts": " ".join(tokens[:40]), "ends": " ".join(tokens[-40:]),
+        })
+        parts += [text[at:start], placeholder]
+        at = start + len(passage)
+    return "".join(parts) + text[at:], kept, report
+
+
+PROGRAM_REPORTS = ("llm_provenance", "meaning_check", "kept_passages", "removed_habits")
+
+# Where the controller sets a target for one chunk, whole-number goals follow it. Factors turn its units into the metric's.
+OVERLAY_COUNTS = {
+    "comma_density_per_100w": ("punctuation.commas", 10.0),
+    "punctuation_semicolons_per_1000w": ("punctuation.semicolons", 1.0),
+    "punctuation_colons_per_1000w": ("punctuation.colons", 1.0),
+    "punctuation_em_dashes_per_1000w": ("punctuation.em_dashes", 1.0),
+}
+
+
+# Function: Say in whole numbers what a passage should have more or less of.
+def build_count_goals(
+    fingerprint: Dict[str, Any], text: str, overruled: Sequence[str], controller_overlay: Dict[str, Any] | None
+) -> List[Dict[str, Any]]:
+    profile = style_profile.usable_profile(fingerprint)
+    if profile is None:
+        return []
+    adjusted = (controller_overlay or {}).get("metrics") or {}
+    ranges = {
+        name: [bound * factor for bound in adjusted[metric]["target"]]
+        for metric, (name, factor) in OVERLAY_COUNTS.items() if metric in adjusted
+    }
+    measured, values = style_profile.measured_values(filter_author_voice_text(text), compute_measurements)
+    return style_profile.count_goals(fingerprint, profile, measured, values, overruled, ranges)
+
+
+# Function: Give a retry the sentences whose meaning may have changed, most serious kinds first.
+def build_meaning_feedback(changes: List[Dict[str, str]], limit: int = 5) -> List[Dict[str, str]]:
+    order = {kind: place for place, kind in enumerate(rewrite_checks.KINDS)}
+    return sorted(changes, key=lambda change: order[change["kind"]])[:limit]
+
+
+# Function: Build the request that replaces banned words sentence by sentence.
+def build_banned_words_prompt(prompts: Dict[str, Any], uses: List[Dict[str, Any]], terms: List[str], fingerprint: Dict[str, Any]) -> List[Dict[str, str]]:
+    user = copy.deepcopy(get_prompt_value(prompts, "banned_words", "user"))
+    user["sentences"] = [{"id": number, "sentence": use["sentence"], "banned_terms": use["terms"]} for number, use in enumerate(uses, start=1)]
+    user["all_banned_terms"] = terms
+    lexicon = fingerprint.get("lexicon")
+    if isinstance(lexicon, dict) and lexicon.get("preferred_words"):
+        user["words_this_author_prefers"] = lexicon["preferred_words"]
+    return [
+        {"role": "system", "content": get_prompt_value(prompts, "banned_words", "system")},
+        {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
+    ]
+
+
+# Function: Choose the score below which a rewrite is retried.
+def retry_threshold(compliance: Dict[str, Any], fixed: float, tunables: Dict[str, Any] | None, from_command_line: bool) -> float:
+    # A fingerprint with an author profile brings its own threshold, measured on real text.
+    conf = tunables.get("style_retry") if isinstance(tunables, dict) else None
+    calibrated = compliance.get("threshold")
+    if from_command_line or not isinstance(calibrated, (int, float)):
+        return fixed
+    if isinstance(conf, dict) and conf.get("use_calibrated_threshold") is False:
+        return fixed
+    return float(calibrated)
+
+
+# Function: Tell whether a retry would have anything to correct.
+def has_correctable_deltas(compliance: Dict[str, Any], overruled: Sequence[str]) -> bool:
+    # The original scoring always lists every difference; the profile lists only the clear ones.
+    return "threshold" not in compliance or any(delta["metric"] not in overruled for delta in compliance["deltas"])
+
+
+# Function: List the metrics that fiction fixes through who narrates and who speaks.
+def content_bound_metrics(person_override: str | None) -> tuple[str, ...]:
+    # Asking for other values makes a model change the narrator or turn dialogue into
+    # reported speech. A person override does ask for another narrator.
+    if QUOTE_MODE != "fiction":
+        return ()
+    quotes = ("punctuation.quotes_double", "punctuation.quotes_single")
+    if person_override:
+        return quotes
+    return quotes + ("stance.first_person_rate", "stance.second_person_rate", "stance.third_person_rate")
+
+
 # Function: Build actionable retry feedback.
 def build_style_retry_feedback(
     fingerprint: Dict[str, Any],
     current_markdown: str,
     compliance: Dict[str, Any],
     threshold: float,
-    max_items: int = 5
+    max_items: int = 5,
+    overruled: Sequence[str] = (),
 ) -> Dict[str, Any]:
     fp_meas = fingerprint.get("measurements", {}) if isinstance(fingerprint, dict) else {}
     out_meas = compliance.get("output_measurements")
     if not isinstance(out_meas, dict):
         out_meas = compute_measurements(filter_author_voice_text(current_markdown))
-    raw_deltas = compliance.get("deltas", [])
-    deltas = [d for d in raw_deltas if isinstance(d, dict)]
+    raw_deltas = [d for d in compliance.get("deltas", []) if isinstance(d, dict) and d.get("metric") not in overruled]
+    deltas = list(raw_deltas)
     deltas.sort(key=lambda d: float(d.get("diff", 0.0)) if isinstance(d.get("diff"), (int, float)) else 0.0, reverse=True)
     constraints: List[Dict[str, Any]] = []
     for delta in deltas[:max_items]:
         metric = str(delta.get("metric", "unknown"))
+        if metric == "frequent_words":
+            constraints.append({**delta, "instruction": compliance_metric_instruction(metric, None, None)})
+            continue
+        if "target" in delta:
+            goal = delta["target"]
+            aim = (goal["min"] + goal["max"]) / 2.0 if isinstance(goal, dict) else goal
+            constraints.append({**delta, "instruction": compliance_metric_instruction(metric, delta["actual"], aim)})
+            continue
         fp_path, out_path = compliance_metric_paths(metric)
         target = get_nested_value(fp_meas, fp_path) if fp_path else None
         actual = get_nested_value(out_meas, out_path) if out_path else None
@@ -5463,7 +5800,9 @@ class LLMConfig:
         backoff_base_seconds: float,
         backoff_max_seconds: float,
         think: Optional[bool] = None,
-        reasoning_effort: Optional[str] = None
+        reasoning_effort: Optional[str] = None,
+        provider: str = claude_code_llm.OPENAI_COMPATIBLE,
+        claude_command: str = ""
     ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
@@ -5478,11 +5817,16 @@ class LLMConfig:
         self.backoff_max_seconds = backoff_max_seconds
         self.think = think
         self.reasoning_effort = reasoning_effort
+        self.provider = provider
+        self.claude_command = claude_command
+        claude_code_llm.validate_settings(self)
 
 def llm_provenance_parameters(cfg: LLMConfig) -> Dict[str, Any]:
     return {
+        'provider': cfg.provider,
         'model': cfg.model,
-        'temperature': cfg.temperature,
+        # Claude Code has no temperature setting, so none was applied.
+        'temperature': None if cfg.provider == claude_code_llm.CLAUDE_CODE else cfg.temperature,
         'max_tokens': cfg.max_tokens,
         'max_prompt_tokens': cfg.max_prompt_tokens,
         'timeout_seconds': cfg.timeout_seconds,
@@ -5494,7 +5838,7 @@ def llm_provenance_parameters(cfg: LLMConfig) -> Dict[str, Any]:
 # Function: Load config.
 def load_config(path: Path) -> LLMConfig:
     # Load the API config JSON and apply defaults.
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_llm_settings(path)
     max_tokens = int(data.get("max_tokens", 6000))
     think_value = data.get("think")
     if isinstance(think_value, str):
@@ -5504,8 +5848,7 @@ def load_config(path: Path) -> LLMConfig:
     if isinstance(effort_value, str):
         effort_value = effort_value.strip() or None
     return LLMConfig(
-        api_key=data["api_key"],
-        base_url=data["base_url"],
+        **claude_code_llm.connection_settings(data),
         model=data["model"],
         max_tokens=max_tokens,
         temperature=float(data.get("temperature", 0.2)),
@@ -5522,9 +5865,10 @@ def load_config(path: Path) -> LLMConfig:
 
 # Function: Resolve roster config path.
 def resolve_roster_config_path(path: Path | None = None) -> Path | None:
-    if isinstance(path, Path) and path.exists():
+    if isinstance(path, Path) and config_available(path):
         return path
-    return resolve_path_prefer_cwd(LLM_ROSTER_FILENAME, __file__)
+    found = resolve_llm_config_path(None, LLM_ROSTER_FILENAME, __file__)
+    return found if config_available(found) else None
 
 
 # Function: Parse optional roster seed.
@@ -5555,7 +5899,7 @@ def build_roster_indices(roster_size: int, chunk_count: int, seed: int | None = 
 # Function: Load model roster entries and map to runtime configs.
 def load_llm_roster(path: Path, base_cfg: LLMConfig) -> List[LLMConfig]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = read_config_json(path)
     except Exception as exc:
         raise ValueError(f"Failed to parse roster config at {path}: {exc}") from exc
 
@@ -5566,6 +5910,7 @@ def load_llm_roster(path: Path, base_cfg: LLMConfig) -> List[LLMConfig]:
         raise ValueError("Roster config must be a JSON array or an object with a 'roster' array.")
 
     out: List[LLMConfig] = []
+    problems: List[str] = []
     for idx, entry in enumerate(raw_entries, start=1):
         overrides: Dict[str, Any]
         if isinstance(entry, str):
@@ -5614,10 +5959,14 @@ def load_llm_roster(path: Path, base_cfg: LLMConfig) -> List[LLMConfig]:
         else:
             raise ValueError(f"Invalid 'reasoning_effort' override in roster entry {idx}: expected a string.")
 
+        try:
+            connection = claude_code_llm.connection_settings(overrides, base_cfg)
+        except ValueError as exc:
+            raise ValueError(f"Invalid roster entry {idx}: {exc}") from exc
+        problems.extend(f"entry {idx}: {text}" for text in connection_problems({**connection, "model": model}))
         out.append(
             LLMConfig(
-                api_key=str(overrides.get("api_key", base_cfg.api_key)),
-                base_url=str(overrides.get("base_url", base_cfg.base_url)),
+                **connection,
                 model=model,
                 max_tokens=max_tokens,
                 temperature=temperature,
@@ -5634,11 +5983,13 @@ def load_llm_roster(path: Path, base_cfg: LLMConfig) -> List[LLMConfig]:
 
     if not out:
         raise ValueError("Roster config contains no valid entries.")
+    if problems:
+        raise SettingsError(settings_message(problems, path))
     return out
 
 # Function: Call completions.
 def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[str, Dict[str, Any] | None]:
-    # POST to a /v1/chat/completions-compatible endpoint.
+    # POST to a /v1/chat/completions-compatible endpoint, or ask the claude command.
     url = f"{cfg.base_url}/chat/completions"
     headers = {
         "Authorization": f"Bearer {cfg.api_key}",
@@ -5660,6 +6011,11 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
     last_err: Exception | None = None
     for attempt in range(cfg.max_retries + 1):
         try:
+            if cfg.provider == claude_code_llm.CLAUDE_CODE:
+                content, usage = claude_code_llm.request(cfg, messages)
+                if attempt > 0:
+                    print_warn(f"LLM request succeeded after {attempt} retry(ies).")
+                return content, usage
             r = requests.post(url, headers=headers, json=payload, timeout=cfg.timeout_seconds)
             if r.status_code in (429, 500, 502, 503, 504):
                 raise RuntimeError(f"LLM call failed ({r.status_code}): {r.text[:2000]}")
@@ -5671,6 +6027,8 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
                 print_warn(f"LLM request succeeded after {attempt} retry(ies).")
             return content, data.get("usage")
         except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, RuntimeError) as exc:
+            if not claude_code_llm.is_retryable(exc):
+                raise
             last_err = exc
             if attempt >= cfg.max_retries:
                 break
@@ -5924,6 +6282,8 @@ def build_apply_prompt(
     chunk_summary: Dict[str, Any] | None = None,
     local_spelling_llm: str = "none",
     author_name: str | None = None,
+    count_goals: List[Dict[str, Any]] | None = None,
+    kept_passages: List[Dict[str, Any]] | None = None,
 ) -> List[Dict[str, str]]:
     # Fill the apply prompt template with runtime data.
     system = get_prompt_value(prompts, "apply", "system")
@@ -5948,6 +6308,23 @@ def build_apply_prompt(
         meas = fp_payload.get("measurements")
         if isinstance(meas, dict):
             meas.pop("humanization_baseline", None)
+            meas.pop("style_profile", None)
+            author_profile = style_profile.usable_profile(fingerprint)
+            if author_profile is not None:
+                meas["word_habits"] = style_profile.word_habits(author_profile)
+    if cfg.provider == claude_code_llm.CLAUDE_CODE and isinstance(fp_payload, dict):
+        # Claude Code caches the system prompt between requests, so what stays the same for the
+        # whole document goes there. The controller overlay adjusts "targets" for every chunk.
+        same_for_all = {"style_fingerprint_json": {k: v for k, v in fp_payload.items() if k != "targets"}}
+        if humanizer_rules:
+            same_for_all["humanizer_guidelines"] = humanizer_rules
+            user.pop("humanizer_guidelines", None)
+            humanizer_rules = None
+        system = (
+            f"{system}\n\nThese inputs belong to every request; style_fingerprint_json.targets comes with each one:\n"
+            f"{json.dumps(same_for_all, ensure_ascii=False)}"
+        )
+        fp_payload = {"targets": fp_payload.get("targets")}
     user["style_fingerprint_json"] = fp_payload
     user["input_measurements"] = input_meas
     user["input_markdown"] = input_md
@@ -5957,6 +6334,10 @@ def build_apply_prompt(
         user["humanizer_guidelines"] = humanizer_rules
     if controller_overlay:
         user["controller_overlay"] = controller_overlay
+    if count_goals:
+        user["count_goals"] = count_goals
+    if kept_passages:
+        user["kept_passages"] = kept_passages
     if voice_override:
         override_rules = {
             "first": "Force narrative voice to first-person (I/we). Avoid second- and third-person pronouns unless they appear in preserved quotations or frozen blocks.",
@@ -6114,7 +6495,7 @@ def evaluate_pronoun_override(text: str, mode: str, include_sentence_violations:
     determiners = {"a", "an", "the", "this", "that", "these", "those", "some", "any", "each", "every"}
     sentence_boundary = {".", "!", "?", ";", ":"}
     pronoun_token_re = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
-    punct_token_re = re.compile(r"[.!?,;:()\\[\\]{}\"“”‘’\\-]")
+    punct_token_re = re.compile(r"[.!?,;:()\[\]{}\"“”‘’\-]")
     stream = re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?|[.!?,;:()\[\]{}\"“”‘’\-]", text)
 
     mode_label = mode if mode in {"first", "second", "third"} else "third"
@@ -6627,8 +7008,8 @@ def main() -> int:
     ap.add_argument(
         "--style-retry-threshold",
         type=float,
-        default=0.75,
-        help="Retry threshold for style compliance score (default: 0.75)"
+        default=None,
+        help="Retry a rewrite that scores below this (default: the fingerprint's own calibrated threshold; without one, style_retry.threshold)"
     )
     ap.add_argument(
         "--max-style-retries",
@@ -6691,7 +7072,7 @@ def main() -> int:
         args.fingerprint = args.fingerprint.with_suffix(".json")
 
     if args.config is None:
-        args.config = resolve_required_path(args.config, "config.llm.json", __file__)
+        args.config = resolve_llm_config_path(args.config, LLM_CONFIG_FILENAME, __file__)
 
     # Function: Verbose-print when enabled.
     def vprint(msg: str) -> None:
@@ -6706,7 +7087,14 @@ def main() -> int:
         ["Input", args.inp],
     ])
 
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config)
+    except SettingsError as exc:
+        print_error(f"Error: {exc}")
+        return 2
+    except ValueError as exc:
+        print_error(f"Error: invalid config {args.config}: {exc}")
+        return 2
     prompts = load_prompts()
     if args.tunables is None:
         args.tunables = resolve_required_path(args.tunables, TUNABLES_FILENAME, __file__)
@@ -6718,7 +7106,12 @@ def main() -> int:
     if args.verbose:
         print_console_kv_table([
             ["Perplexity", f"{perplexity_level}{' (CLI)' if args.perplexity else ''}"],
-            ["Temperature", f"{base_temperature:.3f} -> {cfg.temperature:.3f}"],
+            [
+                "Temperature",
+                "not available with Claude Code"
+                if cfg.provider == claude_code_llm.CLAUDE_CODE
+                else f"{base_temperature:.3f} -> {cfg.temperature:.3f}",
+            ],
             ["Variance ops/1k", perplexity_knobs.get("humanizer_variance.max_ops_per_1000w")],
             [
                 "Controller",
@@ -6750,8 +7143,13 @@ def main() -> int:
         roster_label = f"ordered ({len(roster_cfgs)} models)" if roster_seed is None else f"seed={roster_seed} ({len(roster_cfgs)} models)"
         print_console_kv("Roster", roster_label)
         if args.verbose:
-            print_console_table(["#", "Model", "Temp", "Base URL"], [
-                [idx, entry.model, f"{entry.temperature:.3f}", entry.base_url]
+            print_console_table(["#", "Model", "Temp", "Connection"], [
+                [
+                    idx,
+                    entry.model,
+                    "n/a" if entry.provider == claude_code_llm.CLAUDE_CODE else f"{entry.temperature:.3f}",
+                    claude_code_llm.connection_label(entry),
+                ]
                 for idx, entry in enumerate(roster_cfgs, start=1)
             ])
 
@@ -6769,6 +7167,9 @@ def main() -> int:
         # Allow CLI override for chunking threshold.
         cfg.max_prompt_tokens = args.max_prompt_tokens
     max_voice_retries = args.max_style_retries
+    threshold_from_command_line = args.style_retry_threshold is not None
+    if not threshold_from_command_line:
+        args.style_retry_threshold = 0.75
     if isinstance(tunables, dict):
         style_retry = tunables.get("style_retry", {})
         if isinstance(style_retry, dict):
@@ -6776,7 +7177,7 @@ def main() -> int:
                 enabled = style_retry.get("enabled")
                 if isinstance(enabled, bool) and not enabled:
                     args.no_style_retry = True
-            if args.style_retry_threshold == 0.75:
+            if not threshold_from_command_line:
                 threshold = style_retry.get("threshold")
                 if isinstance(threshold, (int, float)):
                     args.style_retry_threshold = float(threshold)
@@ -6791,7 +7192,7 @@ def main() -> int:
             ["Voice retries", max_voice_retries],
             ["Style retries", args.max_style_retries],
             ["Max chunk attempts", max_chunk_attempts],
-            ["Style threshold", f"{args.style_retry_threshold:.3f}"],
+            ["Style threshold", ("" if threshold_from_command_line else "calibrated, else ") + f"{args.style_retry_threshold:.3f}"],
         ])
 
     humanizer_rules: List[Dict[str, Any]] = []
@@ -6825,7 +7226,11 @@ def main() -> int:
         priority_conf = controls_norm.get("priority_order", {}) if isinstance(controls_norm, dict) else {}
         controls["priority_order"] = normalize_priority_order(controls.get("priority_order"), priority_conf)
     apply_pronoun_override(fingerprint, args.force_person)
-    forbid_em_dashes = should_forbid_em_dashes(tunables)
+    author_profile = style_profile.usable_profile(fingerprint)
+    if author_profile is not None and args.force_person:
+        # Do not mark a rewrite down for the pronouns it was asked to change.
+        fingerprint["measurements"]["style_profile"] = style_profile.without_person(author_profile)
+    forbid_em_dashes = should_forbid_em_dashes(tunables, fingerprint)
     normalize_double_quotes = should_normalize_double_quotes(tunables)
     normalize_single_quotes = should_normalize_single_quotes(tunables)
     sanitize_heading_qualifiers, heading_allowlist_raw = get_heading_qualifier_sanitize_conf(tunables)
@@ -6857,6 +7262,8 @@ def main() -> int:
         if isinstance(mandatory, dict):
             emoji_policy = mandatory.get("emoji_policy")
     input_md = args.inp.read_text(encoding="utf-8")
+    # Metadata is not prose, and its last line followed by `---` would pass for a heading.
+    front_matter, input_md = split_front_matter(input_md)
     original_input_md = input_md
     fiction_conf = {}
     if isinstance(tunables, dict):
@@ -6896,10 +7303,7 @@ def main() -> int:
     if base64_map:
         vprint(f"Stripped {len(base64_map)} base64 image embed(s) from prompt.")
     # Mask HTML, math, entities, and inline code spans so they are preserved verbatim.
-    input_md, html_map = mask_html(input_md)
-    input_md, math_map = mask_math_notation(input_md)
-    input_md, entity_map = mask_html_entities(input_md)
-    input_md, inline_code_map = mask_inline_code(input_md)
+    input_md, markup_maps = mask_markup_regions(input_md)
     quote_map: Dict[str, str] = {}
     if not fiction_mode:
         input_md, quote_map = mask_quoted_passages(input_md)
@@ -7005,17 +7409,33 @@ def main() -> int:
     # Mask non-voice blocks and inline citations so they are preserved verbatim.
     input_md, frozen_blocks = mask_non_voice_blocks(input_md)
     input_md, citation_map = mask_inline_citations(input_md)
+    masked_regions = [*markup_maps, quote_map, frozen_blocks, citation_map]
+    kept_passages: List[Dict[str, Any]] = []
+    banned = rewrite_checks.banned_terms(fingerprint) if tunable_enabled(tunables, "rewrite_checks", "banned_words") else []
+    if tunable_enabled(tunables, "keep_fitting") and not args.force_person:
+        # Function: Tell whether a rule that always applies would change the passage.
+        def must_change(passage: str) -> bool:
+            return bool(
+                rewrite_checks.banned_uses(passage, banned)
+                or (forbid_em_dashes and enforce_no_em_dashes(passage)[1])
+                or (emoji_policy and str(emoji_policy) != "none" and enforce_emoji_policy(passage, str(emoji_policy))[0] != passage)
+            )
+
+        input_md, kept_map, kept_passages = keep_fitting_passages(
+            input_md, fingerprint, get_keep_fitting_bar(tunables), must_change
+        )
+        for placeholder, passage in kept_map.items():
+            # The rest of the document gets straight quotes, so these passages do too.
+            passage = enforce_straight_double_quotes(passage)[0] if normalize_double_quotes else passage
+            kept_map[placeholder] = enforce_straight_single_quotes(passage)[0] if normalize_single_quotes else passage
+        if kept_map:
+            # They hold the other placeholders, so they are restored first.
+            masked_regions.append(kept_map)
     section_blocks = extract_heading_blocks(input_md)
     section_blocks_restored: List[Dict[str, Any]] = []
     for block in section_blocks:
         restored = block["block"]
-        restored = restore_placeholders(restored, frozen_blocks)
-        restored = restore_placeholders(restored, html_map)
-        restored = restore_placeholders(restored, math_map)
-        restored = restore_placeholders(restored, entity_map)
-        restored = restore_placeholders(restored, inline_code_map)
-        restored = restore_placeholders(restored, quote_map)
-        restored = restore_placeholders(restored, citation_map)
+        restored = restore_masked_regions(restored, masked_regions)
         restored = restore_base64_images(restored, base64_map, find_base64_placeholders(restored))
         section_blocks_restored.append({
             **block,
@@ -7024,6 +7444,17 @@ def main() -> int:
         })
 
     all_deviations: List[Any] = []
+    if kept_passages:
+        kept_words = sum(entry["words"] for entry in kept_passages)
+        vprint(f"Keeping {len(kept_passages)} passage(s) that already read like the author ({kept_words} words)")
+        all_deviations.append({
+            "rule_or_field": "kept_passages",
+            "reason": "These passages already read like the author, so they were not sent to be rewritten.",
+            "passages": [
+                {"words": entry["words"], "score": entry["score"], "probability": entry["probability"], "starts": entry["starts"]}
+                for entry in kept_passages
+            ],
+        })
     model_calls: List[Dict[str, Any]] = []
     outputs: List[str] = []
 
@@ -7054,6 +7485,13 @@ def main() -> int:
                 "previous_summary": previous_summary or ""
             }
         prompt_cfg = llm_cfg if isinstance(llm_cfg, LLMConfig) else cfg
+        goals = None
+        if not for_estimate and not style_feedback and tunable_enabled(tunables, "count_goals"):
+            goals = build_count_goals(fingerprint, md_chunk, overruled, controller_overlay)
+        excerpts = [
+            {key: entry[key] for key in ("placeholder", "starts", "ends")}
+            for entry in kept_passages if entry["placeholder"] in md_chunk
+        ]
         return build_apply_prompt(
             fp_payload,
             md_chunk,
@@ -7067,7 +7505,76 @@ def main() -> int:
             summary_payload,
             force_local_spelling_llm,
             args.author_name,
+            goals,
+            excerpts,
         )
+
+    overruled = content_bound_metrics(args.force_person) + (("punctuation.em_dashes",) if forbid_em_dashes else ())
+    check_meaning = tunable_enabled(tunables, "rewrite_checks", "meaning")
+
+    # Function: Compare a rewrite with its source, sentence by sentence.
+    def meaning_changes(source: str, rewritten: str) -> List[Dict[str, str]]:
+        if not check_meaning:
+            return []
+        return rewrite_checks.meaning_changes(filter_author_voice_text(source), filter_author_voice_text(rewritten))
+
+    # Function: Add what the checks found, and whole-number goals, to the feedback for a retry.
+    def add_check_feedback(
+        feedback: Dict[str, Any], rewritten: str, changes: List[Dict[str, str]], controller_overlay: Dict[str, Any] | None
+    ) -> None:
+        if changes:
+            feedback["meaning_check"] = build_meaning_feedback(changes)
+        goals = build_count_goals(fingerprint, rewritten, overruled, controller_overlay) if tunable_enabled(tunables, "count_goals") else []
+        if goals:
+            feedback["count_goals"] = goals
+
+    # Function: Replace banned words in the chosen rewrite, then report what is left to look at.
+    def finish_chunk(source: str, rewritten: str, out_obj: Dict[str, Any], chunk_cfg: LLMConfig, chunk_index: int) -> str:
+        notes = out_obj.get("deviations")
+        notes = notes if isinstance(notes, list) else [notes] if notes else []
+        # A model may not fill in the reports that the program itself makes.
+        notes = out_obj["deviations"] = [
+            note for note in notes if not (isinstance(note, dict) and note.get("rule_or_field") in PROGRAM_REPORTS)
+        ]
+        hidden, code_blocks = mask_fenced_code_blocks(rewritten)
+        uses = rewrite_checks.banned_uses(hidden, banned)
+        replaced: List[int] = []
+        # Headings are reported only, because sections are matched by their headings.
+        repairable = [use for use in uses if not use["sentence"].startswith("#")]
+        if repairable and rewritten != source and tunable_enabled(tunables, "rewrite_checks", "repair_banned_words"):
+            repair_call = llm_provenance_parameters(chunk_cfg)
+            repair_call.update({"chunk_index": chunk_index, "recovery_depth": 0, "status": "attempted", "purpose": "banned_word_repair"})
+            model_calls.append(repair_call)
+            try:
+                raw, usage = chat_completions(chunk_cfg, build_banned_words_prompt(prompts, repairable, banned, fingerprint))
+                repair_call.update({"status": "response_received", "usage": usage})
+                answer = parse_json_strict(raw)
+                repair_call["status"] = "validated"
+                corrected = {
+                    item["id"]: item.get("sentence") for item in answer.get("sentences") or []
+                    if isinstance(item, dict) and isinstance(item.get("id"), int)
+                }
+                hidden, replaced = rewrite_checks.replace_banned(hidden, repairable, corrected, banned)
+                rewritten = restore_placeholders(hidden, code_blocks)
+            except Exception as exc:
+                print_warn(f"Could not replace banned words: {exc}")
+        if uses:
+            left = rewrite_checks.banned_uses(hidden, banned)
+            notes.append({
+                "rule_or_field": "lexicon.avoid_words",
+                "reason": "Banned words or phrases were found in the rewrite.",
+                "found": sorted({term for use in uses for term in use["terms"]}),
+                "sentences_corrected": len(replaced),
+                "remaining": [{"terms": use["terms"], "sentence": use["sentence"]} for use in left],
+            })
+        changes = meaning_changes(source, rewritten)
+        if changes:
+            notes.append({
+                "rule_or_field": "meaning_check",
+                "reason": "Compare these sentences with the source. The check is mechanical: a listed pair may still say the same, and an unlisted change is possible.",
+                "changes": changes,
+            })
+        return rewritten
 
     # Function: Rewrite a single chunk via the LLM.
     def rewrite_chunk(
@@ -7111,6 +7618,7 @@ def main() -> int:
         attempt_global = 0
         best_attempt = 0
         best_score: float | None = None
+        best_changes = 0
         best_md: str | None = None
         best_out: Dict[str, Any] | None = None
         best_comp: Dict[str, Any] | None = None
@@ -7220,6 +7728,8 @@ def main() -> int:
                     last_err = RuntimeError("LLM did not return final_markdown")
                 except Exception as exc:
                     last_err = exc
+                    if not claude_code_llm.is_retryable(exc):
+                        break
                 if attempt >= active_cfg.max_retries:
                     break
                 backoff = min(active_cfg.backoff_max_seconds, active_cfg.backoff_base_seconds * (2 ** attempt))
@@ -7236,7 +7746,14 @@ def main() -> int:
                 or not isinstance(out_obj.get("final_markdown"), str)
                 or not out_obj.get("final_markdown", "").strip()
             ):
-                print_error("LLM did not return final_markdown.")
+                if getattr(last_err, "kind", None) == claude_code_llm.UNAVAILABLE:
+                    if best_md is not None and best_out is not None and best_comp is not None:
+                        print_warn(f"{last_err}. Keeping the best rewrite of this chunk so far.")
+                        return best_md, best_out, best_comp
+                    if (chunk_index or 1) == 1:
+                        # Nothing has been rewritten yet, so there is nothing to save.
+                        raise last_err
+                print_error(f"LLM did not return final_markdown: {last_err}")
                 if last_raw and args.verbose:
                     vprint("Last LLM raw output (truncated):")
                     print(last_raw[:2000])
@@ -7258,31 +7775,12 @@ def main() -> int:
                 recovery_max_depth = max(0, recovery_max_depth)
                 recovery_min_chars = max(0, recovery_min_chars)
 
-                # Function: Split for recovery.
-                def split_for_recovery(text: str) -> List[str]:
-                    blocks = split_markdown_blocks(text)
-                    if len(blocks) >= 2:
-                        mid = max(1, len(blocks) // 2)
-                        left = "\n\n".join(blocks[:mid]).strip()
-                        right = "\n\n".join(blocks[mid:]).strip()
-                        if left and right:
-                            return [left, right]
-                    # Fallback: split on nearest newline.
-                    mid = max(1, len(text) // 2)
-                    split_idx = text.rfind("\n", 0, mid)
-                    if split_idx == -1:
-                        split_idx = text.find("\n", mid)
-                    if split_idx == -1:
-                        split_idx = mid
-                    left = text[:split_idx].strip()
-                    right = text[split_idx:].strip()
-                    if left and right:
-                        return [left, right]
-                    return [text]
-
-                if depth < recovery_max_depth and len(md_chunk) >= recovery_min_chars:
-                    parts = split_for_recovery(md_chunk)
-                    if len(parts) > 1:
+                splitting_helps = getattr(last_err, "kind", None) != claude_code_llm.UNAVAILABLE
+                if splitting_helps and depth < recovery_max_depth and len(md_chunk) >= recovery_min_chars:
+                    recovery_split = split_for_recovery(md_chunk)
+                    if recovery_split:
+                        part_left, part_separator, part_right = recovery_split
+                        parts = [part_left, part_right]
                         label = None
                         if chunk_index is not None and chunk_total is not None:
                             label = f"{chunk_index}/{chunk_total}"
@@ -7310,7 +7808,9 @@ def main() -> int:
                                 recovered_devs.extend(sub_devs)
                             if summary_enabled and isinstance(sub_obj, dict):
                                 summary_cursor = sub_obj.get("chunk_summary", summary_cursor)
-                        merged = "\n\n".join(s.strip() for s in recovered_chunks if isinstance(s, str) and s.strip()).strip()
+                        merged = part_separator.join(
+                            s.strip() for s in recovered_chunks if isinstance(s, str) and s.strip()
+                        ).strip()
                         if merged:
                             recovered_obj = {
                                 "final_markdown": merged,
@@ -7341,7 +7841,7 @@ def main() -> int:
                     "deviations": [
                         {
                             "rule_or_field": "chunk_rewrite_failed_preserved",
-                            "reason": "LLM repeatedly failed to return final_markdown; original chunk preserved verbatim.",
+                            "reason": f"No usable rewrite; original chunk preserved verbatim. Last error: {last_err}",
                             "depth": depth,
                             "llm_raw_preview": (last_raw[:500] if isinstance(last_raw, str) else "")
                         }
@@ -7359,6 +7859,9 @@ def main() -> int:
             raw = last_raw
             usage = last_usage
             final_md = out_obj.get("final_markdown")
+
+            # The deterministic clean-up rules below are for prose; keep fenced code verbatim.
+            final_md, code_blocks = mask_fenced_code_blocks(final_md)
 
             # Optional stochastic micro-variation layer (bounded, deterministic).
             variance = {}
@@ -7440,6 +7943,7 @@ def main() -> int:
                         ),
                         "count": replacements
                     })
+            final_md = restore_placeholders(final_md, code_blocks)
 
             if args.force_person and not args.no_style_retry:
                 voice_text = filter_author_voice_text(final_md)
@@ -7615,12 +8119,16 @@ def main() -> int:
                     out_obj["chunk_summary"] = first_attempt_summary
 
             compliance = compute_style_compliance(fingerprint, filter_author_voice_text(final_md))
+            threshold = retry_threshold(compliance, args.style_retry_threshold, tunables, threshold_from_command_line)
             score_val = compliance.get("score") if isinstance(compliance, dict) else None
             if not isinstance(score_val, (int, float)):
                 score_val = -1.0
             attempt_no = attempt_global
-            if best_score is None or score_val > best_score:
+            changes = meaning_changes(md_chunk, final_md)
+            # Meaning comes before style: the attempt with fewer possible changes of meaning wins.
+            if best_score is None or (len(changes), -score_val) < (best_changes, -best_score):
                 best_score = score_val
+                best_changes = len(changes)
                 best_attempt = attempt_no
                 best_md = final_md
                 best_out = out_obj
@@ -7630,12 +8138,12 @@ def main() -> int:
                 if isinstance(comp_score, (int, float)):
                     vprint(
                         f"Chunk {chunk_index}/{chunk_total}: attempt {attempt_no}/{max_chunk_attempts}, "
-                        f"score={comp_score:.3f}, threshold={args.style_retry_threshold}"
+                        f"score={comp_score:.3f}, threshold={threshold:.3f}, sentences to compare={len(changes)}"
                     )
                 else:
                     vprint(
                         f"Chunk {chunk_index}/{chunk_total}: attempt {attempt_no}/{max_chunk_attempts}, "
-                        f"score={comp_score}, threshold={args.style_retry_threshold}"
+                        f"score={comp_score}, threshold={threshold:.3f}"
                     )
 
             # If we forced narrative person, the voice-phase output is used only to generate
@@ -7644,14 +8152,16 @@ def main() -> int:
                 args.force_person
                 and not style_phase_started
                 and not args.no_style_retry
-                and compliance["score"] < args.style_retry_threshold
+                and compliance["score"] < threshold
             ):
                 style_feedback = build_style_retry_feedback(
                     fingerprint,
                     final_md,
                     compliance,
-                    args.style_retry_threshold,
+                    threshold,
+                    overruled=overruled,
                 )
+                add_check_feedback(style_feedback, final_md, changes, controller_overlay)
                 if controller_overlay and isinstance(tunables, dict):
                     controller_conf = tunables.get("humanization_controller", {}) if isinstance(tunables.get("humanization_controller", {}), dict) else {}
                     if controller_conf.get("feedback_enabled", False):
@@ -7685,7 +8195,8 @@ def main() -> int:
                 not args.no_style_retry
                 and style_phase_started
                 and style_retries_used < args.max_style_retries
-                and compliance["score"] < args.style_retry_threshold
+                and compliance["score"] < threshold
+                and has_correctable_deltas(compliance, overruled)
             ):
                 if args.verbose and chunk_index is not None and chunk_total is not None:
                     vprint(
@@ -7696,8 +8207,10 @@ def main() -> int:
                     fingerprint,
                     final_md,
                     compliance,
-                    args.style_retry_threshold,
+                    threshold,
+                    overruled=overruled,
                 )
+                add_check_feedback(style_feedback, final_md, changes, controller_overlay)
                 if controller_overlay and isinstance(tunables, dict):
                     controller_conf = tunables.get("humanization_controller", {}) if isinstance(tunables.get("humanization_controller", {}), dict) else {}
                     if controller_conf.get("feedback_enabled", False):
@@ -7732,7 +8245,8 @@ def main() -> int:
                 if args.verbose and chunk_index is not None and chunk_total is not None and best_attempt != attempt_no:
                     vprint(
                         f"Chunk {chunk_index}/{chunk_total}: best attempt {best_attempt} "
-                        f"score={best_score:.3f} replaced attempt {attempt_no} score={score_val:.3f}"
+                        f"(score={best_score:.3f}, sentences to compare={best_changes}) replaced attempt {attempt_no} "
+                        f"(score={score_val:.3f}, sentences to compare={len(changes)})"
                     )
                 return best_md, best_out, best_comp
             return final_md, out_obj, compliance
@@ -7820,7 +8334,7 @@ def main() -> int:
             if args.verbose:
                 vprint(
                     f"Single chunk model: roster {roster_idx + 1}/{len(roster_cfgs)} "
-                    f"{single_chunk_cfg.model} @ {single_chunk_cfg.base_url}"
+                    f"{single_chunk_cfg.model} @ {claude_code_llm.connection_label(single_chunk_cfg)}"
                 )
         try:
             final_md, out_obj, compliance = rewrite_chunk(
@@ -7833,8 +8347,10 @@ def main() -> int:
                 False,
                 single_chunk_cfg
             )
-        except RuntimeError:
+        except RuntimeError as exc:
+            print_error(f"Error: {exc}")
             return 3
+        final_md = finish_chunk(input_md, final_md, out_obj, single_chunk_cfg, 1)
         # Ensure any frozen blocks and citation placeholders survive.
         missing_html = [p for p in find_placeholders(input_md, HTML_PLACEHOLDER_RE) if p not in final_md]
         if missing_html:
@@ -7908,13 +8424,7 @@ def main() -> int:
                 })
             footer = "\n".join(f"![]({base64_map[p]})" for p in missing if p in base64_map)
             final_md = final_md.rstrip() + "\n\n" + footer
-        final_md = restore_placeholders(final_md, frozen_blocks)
-        final_md = restore_placeholders(final_md, html_map)
-        final_md = restore_placeholders(final_md, math_map)
-        final_md = restore_placeholders(final_md, entity_map)
-        final_md = restore_placeholders(final_md, inline_code_map)
-        final_md = restore_placeholders(final_md, quote_map)
-        final_md = restore_placeholders(final_md, citation_map)
+        final_md = restore_masked_regions(final_md, masked_regions)
         final_md = restore_base64_images(final_md, base64_map, find_base64_placeholders(final_md))
         outputs.append(final_md)
         all_deviations.extend(out_obj.get("deviations", []) or [])
@@ -7966,7 +8476,8 @@ def main() -> int:
         if roster_cfgs:
             roster_indices = build_roster_indices(len(roster_cfgs), len(chunks), roster_seed)
         running_summary = ""
-        for idx, chunk in enumerate(chunks, start=1):
+        for idx, placed_chunk in enumerate(chunks, start=1):
+            gap, indent, chunk = unwrap_chunk(placed_chunk)
             chunk_cfg = cfg
             if roster_cfgs:
                 roster_idx = roster_indices[idx - 1]
@@ -7974,7 +8485,7 @@ def main() -> int:
                 if args.verbose:
                     vprint(
                         f"Chunk {idx}/{len(chunks)}: model roster {roster_idx + 1}/{len(roster_cfgs)} "
-                        f"{chunk_cfg.model} @ {chunk_cfg.base_url}"
+                        f"{chunk_cfg.model} @ {claude_code_llm.connection_label(chunk_cfg)}"
                     )
             vprint(f"Chunk {idx}/{len(chunks)}: rewriting ({estimate_tokens_for_text(chunk)} tokens)")
             try:
@@ -7988,10 +8499,12 @@ def main() -> int:
                     summary_active,
                     chunk_cfg
                 )
-            except RuntimeError:
+            except RuntimeError as exc:
+                print_error(f"Error: {exc}")
                 return 3
             if summary_active and isinstance(out_obj, dict):
                 running_summary = out_obj.get("chunk_summary", running_summary)
+            final_md = finish_chunk(chunk, final_md, out_obj, chunk_cfg, idx)
             # Ensure any frozen blocks and citation placeholders survive.
             missing_html = [p for p in find_placeholders(chunk, HTML_PLACEHOLDER_RE) if p not in final_md]
             if missing_html:
@@ -8078,13 +8591,9 @@ def main() -> int:
                     })
                 footer = "\n".join(f"![]({base64_map[p]})" for p in missing if p in base64_map)
                 final_md = final_md.rstrip() + "\n\n" + footer
-            final_md = restore_placeholders(final_md, frozen_blocks)
-            final_md = restore_placeholders(final_md, html_map)
-            final_md = restore_placeholders(final_md, math_map)
-            final_md = restore_placeholders(final_md, entity_map)
-            final_md = restore_placeholders(final_md, inline_code_map)
-            final_md = restore_placeholders(final_md, quote_map)
-            final_md = restore_placeholders(final_md, citation_map)
+            # Protected regions hold their own indentation, so place the chunk before restoring them.
+            final_md = rewrap_chunk(gap, indent, chunk, final_md)
+            final_md = restore_masked_regions(final_md, masked_regions)
             final_md = restore_base64_images(final_md, base64_map, find_base64_placeholders(final_md))
             outputs.append(final_md)
             deviations = out_obj.get("deviations", []) or []
@@ -8099,13 +8608,16 @@ def main() -> int:
             all_deviations.append({
                 "rule_or_field": "style_compliance",
                 "score": compliance.get("score"),
+                **({"retry_threshold": retry_threshold(
+                    compliance, args.style_retry_threshold, tunables, threshold_from_command_line
+                )} if "threshold" in compliance else {}),
                 "deltas": compliance.get("deltas", []),
                 "chunk_index": idx,
                 "chunk_total": len(chunks)
             })
 
-    # Stitch chunks back together, preserving the original order.
-    final_md = "\n\n".join(s.strip() for s in outputs if s.strip()).strip()
+    # Stitch chunks back together in the original order; each one starts with its own whitespace.
+    final_md = "".join(outputs).strip()
     # Ensure all input sections are present; restore missing sections verbatim.
     section_conf = tunables.get("section_restore", {}) if isinstance(tunables, dict) else {}
     restore_enabled = bool(section_conf.get("enabled", True))
@@ -8521,7 +9033,10 @@ def main() -> int:
             roster_suffix += str(roster_seed)
     out_path = args.out or args.inp.with_suffix(args.inp.suffix + f".styled{roster_suffix}.md")
     vprint(f"Writing output: {out_path}")
-    out_path.write_text(final_md, encoding="utf-8")
+    if original_input_md.endswith("\n") and not final_md.endswith("\n"):
+        final_md += "\n"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(front_matter + final_md, encoding="utf-8")
     metric_summaries: List[tuple[str, float | None, Dict[str, Any]]] = []
     if args.metrics and isinstance(humanization_metrics, dict):
         for label in ("input", "output"):
@@ -8533,6 +9048,36 @@ def main() -> int:
                 float(aggregate_100) if isinstance(aggregate_100, (int, float)) else None,
                 scores if isinstance(scores, dict) else {},
             ))
+
+    # Score the whole document, next to how the author and other writers usually score.
+    document_scores: Dict[str, Dict[str, Any]] = {}
+    if style_profile.usable_profile(fingerprint) is not None:
+        for label, document in (("input", original_input_md), ("output", final_md)):
+            scored = compute_style_compliance(fingerprint, filter_author_voice_text(document))
+            document_scores[label] = {key: scored[key] for key in (
+                "score", "section_scores", "threshold", "typical_scores", "style_match_probability"
+            )}
+        all_deviations.append({"rule_or_field": "style_compliance", "scope": "document", **document_scores})
+
+    removed: List[Dict[str, Any]] = []
+    if tunable_enabled(tunables, "rewrite_checks", "removed_habits"):
+        stance = author_profile["metrics"] if author_profile is not None else {}
+        usual_rates = {
+            habit: stance[metric]["mean"]
+            for habit, metric in (("first_person", "stance.first_person_rate"), ("questions", "punctuation.questions"))
+            if metric in stance
+        }
+        rows = rewrite_checks.removed_habits(
+            filter_author_voice_text(original_input_md), filter_author_voice_text(final_md),
+            usual_rates, ("first_person",) if args.force_person else (),
+        )
+        removed = [row for row in rows if row["change"] != "kept"]
+        if rows:
+            all_deviations.append({
+                "rule_or_field": "removed_habits",
+                "reason": "What the draft had and the rewrite clearly has less of. Rates are per 1,000 words; vocabulary width is different words per 100; sentence variety is the spread of sentence lengths divided by their average.",
+                "habits": rows,
+            })
 
     all_deviations.append({"rule_or_field": "llm_provenance", "perplexity": perplexity_level, "roster_seed": roster_seed, "variance_seed": variance_seed_override, "calls": model_calls})
 
@@ -8565,7 +9110,28 @@ def main() -> int:
             ["Count", "Words", "", word_count_in, word_count_out, f"{word_change_pct:+.1f}%"],
             ["Count", "Paragraphs", "", para_count_in, para_count_out, f"{para_change_pct:+.1f}%"],
         ])
+    meaning_total = sum(len(note["changes"]) for note in all_deviations if isinstance(note, dict) and note.get("rule_or_field") == "meaning_check" and isinstance(note.get("changes"), list))
+    if check_meaning:
+        final_rows.append(["Check", "Sentences to compare", "possible changes of meaning; see Deviations" if meaning_total else "none found", "", meaning_total, ""])
+    banned_notes = [note for note in all_deviations if isinstance(note, dict) and note.get("rule_or_field") == "lexicon.avoid_words" and isinstance(note.get("remaining"), list)]
+    if banned_notes:
+        left = sorted({term for note in banned_notes for use in note["remaining"] for term in use["terms"]})
+        corrected_total = sum(note["sentences_corrected"] for note in banned_notes)
+        final_rows.append(["Check", "Banned words", f"{corrected_total} sentence(s) corrected; left: {', '.join(left) or 'none'}", "", len(left), ""])
+    for row in removed:
+        if row["change"] == "removed":
+            final_rows.append(["Check", "Mostly removed" if row["habit"] != "vocabulary_width" else "Reduced", row["habit"].replace("_", " "), row["draft"], row["rewrite"], ""])
+    if kept_passages:
+        final_rows.append(["Check", "Passages kept as they were", f"{sum(entry['words'] for entry in kept_passages)} words that already read like the author", "", len(kept_passages), ""])
     metric_rows: List[List[Any]] = []
+    if document_scores:
+        typical = document_scores["output"]["typical_scores"]
+        before, after = (document_scores[label]["score"] for label in ("input", "output"))
+        metric_rows.append([
+            "Metric", "Style score",
+            f"author's own text {typical['author']:.2f}, other writers {typical['other_writers']:.2f}",
+            f"{before:.2f}", f"{after:.2f}", f"{after - before:+.2f}",
+        ])
     metric_by_label: Dict[str, tuple[float | None, Dict[str, Any]]] = {
         label: (aggregate_100, scores)
         for label, aggregate_100, scores in metric_summaries

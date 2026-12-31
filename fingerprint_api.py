@@ -31,13 +31,15 @@ from typing import Any, Dict, List
 import apply_fingerprint as af
 
 from common import (
+    LLM_CONFIG_FILENAME,
+    SettingsError,
     calibrated_style_match_probability,
     compute_fingerprint_similarity,
     find_repo_root,
     load_fingerprint_from_store,
     resolve_fingerprint_store_dir,
+    resolve_llm_config_path,
     resolve_optional_path,
-    resolve_required_path,
     save_fingerprint_to_store,
 )
 
@@ -63,6 +65,16 @@ def run_repo_command(repo_root: Path, cmd: List[str]) -> subprocess.CompletedPro
         text=True,
         check=False,
     )
+
+
+# Function: Describe why requests that need a language model cannot work yet.
+def settings_problem(state: APIState) -> str | None:
+    # Read again on every call, so filling in the settings needs no restart.
+    try:
+        af.load_config(state.config_path)
+    except (ValueError, OSError) as exc:
+        return str(exc)
+    return None
 
 
 # Function: Parse and validate a JSON request body.
@@ -131,6 +143,7 @@ class FingerprintAPIHandler(BaseHTTPRequestHandler):
                     "status": "ok",
                     "service": "fingerprint_api",
                     "store_dir": str(state.store_dir),
+                    "llm_configured": settings_problem(state) is None,
                 },
             )
             return
@@ -165,6 +178,8 @@ class FingerprintAPIHandler(BaseHTTPRequestHandler):
                 self.handle_similarity()
                 return
             self.fail(404, f"Unknown path: {self.path}")
+        except SettingsError as exc:
+            self.fail(503, "llm_not_configured", detail=str(exc))
         except ValueError as exc:
             self.fail(400, str(exc))
         except FileNotFoundError as exc:
@@ -174,6 +189,12 @@ class FingerprintAPIHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self.fail(500, "Internal server error", detail=str(exc))
 
+    # Function: Refuse work that needs a language model until one is set up.
+    def require_llm_settings(self) -> None:
+        problem = settings_problem(self.server.state)
+        if problem is not None:
+            raise SettingsError(problem)
+
     # Function: Build a fingerprint from text and store it in the GUID store.
     def handle_make(self) -> None:
         state = self.server.state
@@ -181,6 +202,7 @@ class FingerprintAPIHandler(BaseHTTPRequestHandler):
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip():
             raise ValueError("Field 'text' must be a non-empty string.")
+        self.require_llm_settings()
 
         no_phrase_validation = bool(payload.get("no_phrase_validation", False))
         profile_id = payload.get("profile_id")
@@ -262,6 +284,7 @@ class FingerprintAPIHandler(BaseHTTPRequestHandler):
             raise ValueError("Field 'text' must be a non-empty string.")
 
         fingerprint, fp_path, _meta = load_fingerprint_from_store(guid.strip(), state.store_dir)
+        self.require_llm_settings()
         max_prompt_tokens = payload.get("max_prompt_tokens")
         if max_prompt_tokens is None:
             max_prompt_tokens = state.default_max_prompt_tokens
@@ -376,13 +399,16 @@ class FingerprintAPIHandler(BaseHTTPRequestHandler):
         if isinstance(evidence_tokens_raw, int) and evidence_tokens_raw > 0:
             evidence_tokens = evidence_tokens_raw
 
-        probability = calibrated_style_match_probability(
-            compliance_score=compliance_score,
-            token_count=token_count,
-            threshold=threshold,
-            slope=slope,
-            evidence_tokens=evidence_tokens,
-        )
+        probability = compliance.get("style_match_probability")
+        if probability is None or any(value is not None for value in (threshold_raw, slope_raw, evidence_tokens_raw)):
+            # No author profile, or the caller chose the curve.
+            probability = calibrated_style_match_probability(
+                compliance_score=compliance_score,
+                token_count=token_count,
+                threshold=threshold,
+                slope=slope,
+                evidence_tokens=evidence_tokens,
+            )
         deltas = compliance.get("deltas", [])
         top_deltas: List[Dict[str, Any]] = []
         if isinstance(deltas, list):
@@ -503,7 +529,7 @@ def main() -> int:
         return 2
 
     repo_root = find_repo_root(Path(__file__).resolve())
-    config_path = resolve_required_path(args.config, "config.llm.json", __file__)
+    config_path = resolve_llm_config_path(args.config, LLM_CONFIG_FILENAME, __file__)
     tunables_path = resolve_optional_path(args.tunables, "config.tunables.json", __file__)
     store_dir = resolve_fingerprint_store_dir(__file__, args.store_dir)
     tunables = af.load_tunables(tunables_path if tunables_path and tunables_path.exists() else None)
@@ -524,6 +550,9 @@ def main() -> int:
     server = FingerprintAPIServer(args.host, port, state)
     print(f"fingerprint_api listening on http://{args.host}:{port}")
     print(f"Using config: {config_path}")
+    problem = settings_problem(state)
+    if problem is not None:
+        print(f"Warning: /make and /apply will not work yet. {problem}", file=sys.stderr)
     if tunables_path is not None:
         print(f"Using tunables: {tunables_path}")
     print(f"Fingerprint store: {store_dir}")

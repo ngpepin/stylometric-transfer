@@ -30,19 +30,9 @@ VENV_PY="${VENV_DIR}/bin/python"
 rm -rf "${DIST_DIR}" "${BUILD_DIR}"
 
 # Build fingerprint_style executable
-"${VENV_PY}" -m PyInstaller \
-  --clean \
-  --onefile \
-  --name fingerprint_style \
-  --add-data "${ROOT_DIR}/LICENSE.md:." \
-  fingerprint_style.py
+"${VENV_PY}" -m PyInstaller --clean fingerprint_style.spec
 
 # Build apply_fingerprint executable
-"${VENV_PY}" -m PyInstaller \
-  --clean \
-  --onefile \
-  --name apply_fingerprint \
-  --add-data "${ROOT_DIR}/LICENSE.md:." \
-  apply_fingerprint.py
+"${VENV_PY}" -m PyInstaller --clean apply_fingerprint.spec
 
 echo "Build complete. Binaries are in ${DIST_DIR}" 

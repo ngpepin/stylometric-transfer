@@ -7,13 +7,16 @@
 
 use once_cell::sync::Lazy;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
-/// Bundled default LLM connection config (`resources/config.llm.json`).
+/// Bundled default LLM connection config.
 ///
-/// A copy of the Python `config.llm.json` with `api_key` left blank, so the
-/// binary needs no external config file to start. A real key comes from
-/// `--config PATH` or a local `./config.llm.json`.
-pub const LLM_CONFIG_JSON: &str = include_str!("../resources/config.llm.json");
+/// `build.rs` writes it from the tracked template `resources/config.llm.json`
+/// with the builder's own `config.llm.private.json` on top, and always removes
+/// the credentials. A real key comes from a settings file read at run time.
+pub const LLM_CONFIG_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/config.llm.json"));
+/// The tracked settings template, which holds placeholders only.
+pub const LLM_TEMPLATE_JSON: &str = include_str!("../resources/config.llm.json");
 
 /// Bundled prompt templates (`resources/prompts.json`).
 pub const PROMPTS_JSON: &str = include_str!("../resources/prompts.json");
@@ -24,6 +27,14 @@ pub const FINGERPRINT_SCHEMA_JSON: &str =
 pub const TUNABLES_JSON: &str = include_str!("../resources/config.tunables.json");
 /// Bundled locale spelling rules (`resources/config.local_spelling_rules.json`).
 pub const SPELLING_RULES_JSON: &str = include_str!("../resources/config.local_spelling_rules.json");
+/// What author profiles compare (`resources/config.style_metrics.json`).
+pub const STYLE_METRICS_JSON: &str = include_str!("../resources/config.style_metrics.json");
+/// Statistics of the reference writers (`resources/config.style_reference.json`).
+pub const STYLE_REFERENCE_JSON: &str = include_str!("../resources/config.style_reference.json");
+/// Word lists for the checks after a rewrite (`resources/config.rewrite_checks.json`).
+pub const REWRITE_CHECKS_JSON: &str = include_str!("../resources/config.rewrite_checks.json");
+/// Bundled emoji-to-text table (`resources/emoji-substitutions.json`).
+pub const EMOJI_SUBSTITUTIONS_JSON: &str = include_str!("../resources/emoji-substitutions.json");
 /// Bundled global avoid list, one entry per line (`resources/config.avoid.txt`).
 pub const AVOID_TXT: &str = include_str!("../resources/config.avoid.txt");
 /// Bundled common-word list, one entry per line (`resources/config.common_words.txt`).
@@ -46,6 +57,25 @@ pub static SPELLING_RULES: Lazy<Value> = Lazy::new(|| {
         .expect("embedded config.local_spelling_rules.json is valid JSON")
 });
 
+/// Text equivalents for single-character emoji; an empty value means "remove".
+pub fn emoji_substitutions() -> &'static HashMap<char, String> {
+    static TABLE: Lazy<HashMap<char, String>> = Lazy::new(|| {
+        let table: Value = serde_json::from_str(EMOJI_SUBSTITUTIONS_JSON)
+            .expect("embedded emoji-substitutions.json is valid JSON");
+        table
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(emoji, entry)| {
+                let mut chars = emoji.chars().filter(|c| *c != '\u{FE0F}');
+                let symbol = chars.next().filter(|_| chars.next().is_none())?;
+                Some((symbol, entry["replacement"].as_str()?.to_string()))
+            })
+            .collect()
+    });
+    &TABLE
+}
+
 /// Parse every embedded resource eagerly so a malformed build artifact fails
 /// fast at startup rather than panicking on the first tool call.
 pub fn prewarm() -> Result<(), String> {
@@ -56,9 +86,10 @@ pub fn prewarm() -> Result<(), String> {
         ("config.tunables.json", TUNABLES_JSON),
         ("config.local_spelling_rules.json", SPELLING_RULES_JSON),
         ("config.llm.json", LLM_CONFIG_JSON),
+        ("emoji-substitutions.json", EMOJI_SUBSTITUTIONS_JSON),
     ] {
-        let parsed: Value = serde_json::from_str(raw)
-            .map_err(|e| format!("embedded {name} is invalid: {e}"))?;
+        let parsed: Value =
+            serde_json::from_str(raw).map_err(|e| format!("embedded {name} is invalid: {e}"))?;
         if !parsed.is_object() {
             return Err(format!("embedded {name} must be a JSON object"));
         }
@@ -77,7 +108,8 @@ pub fn prewarm() -> Result<(), String> {
     if !schema.is_object() {
         return Err("embedded fingerprint schema must be a JSON object".into());
     }
-    Ok(())
+    crate::style_profile::check_resources()?;
+    crate::rewrite_checks::check_resources()
 }
 
 /// Return a prompt group (`fingerprint`, `apply`, `repair_json`, ...) by name.
@@ -93,6 +125,32 @@ pub fn prompt(group: &str, field: &str) -> Option<&'static str> {
 /// Return the embedded tunables document.
 pub fn tunables() -> &'static Value {
     &TUNABLES
+}
+
+/// Overlay caller-supplied tunables on the embedded document.
+///
+/// Objects merge key by key, so a caller can change one threshold without
+/// losing every other default. Any other value replaces the embedded one.
+pub fn merge_tunables(overrides: Option<&Value>) -> Result<Value, String> {
+    fn overlay(base: &mut Value, changes: &Value) {
+        match (base, changes) {
+            (Value::Object(base), Value::Object(changes)) => {
+                for (key, value) in changes {
+                    overlay(base.entry(key.clone()).or_insert(Value::Null), value);
+                }
+            }
+            (base, changes) => *base = changes.clone(),
+        }
+    }
+    let mut merged = TUNABLES.clone();
+    match overrides {
+        Some(changes) if !changes.is_object() => Err("tunables must be a JSON object".into()),
+        Some(changes) => {
+            overlay(&mut merged, changes);
+            Ok(merged)
+        }
+        None => Ok(merged),
+    }
 }
 
 /// Return a nested tunables value by key path.
@@ -145,4 +203,45 @@ pub fn entity_blacklist() -> Vec<String> {
 /// Embedded avoid list as a JSON array (handy for prompt injection).
 pub fn avoid_json() -> Value {
     json!(avoid_entries())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_config_never_contains_credentials() {
+        let config: Value = serde_json::from_str(LLM_CONFIG_JSON).unwrap();
+        // Deliberately not `assert_eq!`: a failure must not print the key.
+        let key = config.get("api_key").and_then(Value::as_str).unwrap_or_default();
+        assert!(key.is_empty() || key == "YOUR_KEY_HERE", "the embedded api_key is a real key");
+        assert!(config.get("extra_headers").is_none() && config.get("claude_command").is_none());
+        assert!(crate::llm::validate_config(&crate::llm::LlmConfig::embedded_default()).is_ok());
+    }
+
+    #[test]
+    fn settings_template_asks_for_the_user_values() {
+        let template: Value = serde_json::from_str(LLM_TEMPLATE_JSON).unwrap();
+        assert_eq!(
+            crate::settings::connection_problems(&template),
+            ["api_key still holds the template text", "model still holds the template text"]
+        );
+    }
+
+    #[test]
+    fn partial_tunables_keep_the_other_defaults() {
+        let merged = merge_tunables(Some(
+            &json!({"style_retry": {"threshold": 0.9}, "extra": 1}),
+        ))
+        .unwrap();
+        assert_eq!(merged["style_retry"]["threshold"], 0.9);
+        assert_eq!(
+            merged["style_retry"]["max_retries"],
+            tunables()["style_retry"]["max_retries"]
+        );
+        assert_eq!(merged["chunking"], tunables()["chunking"]);
+        assert_eq!(merged["extra"], 1);
+        assert_eq!(&merge_tunables(None).unwrap(), tunables());
+        assert!(merge_tunables(Some(&json!([]))).is_err());
+    }
 }

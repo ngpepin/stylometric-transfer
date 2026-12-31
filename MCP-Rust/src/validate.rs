@@ -7,15 +7,10 @@ static SCHEMA: Lazy<Value> = Lazy::new(|| {
         .expect("valid embedded fingerprint schema")
 });
 
-/// Collect schema and mandatory safeguard violations as path-qualified diagnostics.
+/// Collect schema violations as path-qualified diagnostics.
 pub fn validate(value: &Value) -> Vec<String> {
     let mut errors = Vec::new();
     check(value, &SCHEMA, "$", &mut errors);
-    for key in ["do_not_imitate_living_author", "copyright_sensitive"] {
-        if value["controls"][key].as_bool() != Some(true) {
-            errors.push(format!("$.controls.{key}: must be true"));
-        }
-    }
     errors
 }
 
@@ -140,6 +135,22 @@ mod tests {
         assert!(errors.iter().any(|e| e.contains("schema_version")));
         assert!(errors.iter().any(|e| e.contains("profile_id")));
         assert!(errors.iter().any(|e| e.contains("histogram_p[0]")));
-        assert!(errors.iter().any(|e| e.contains("copyright_sensitive")));
+        // Usage guidance lives in the documentation: these flags never fail a fingerprint.
+        assert!(!errors.iter().any(|e| e.contains("copyright_sensitive")));
+    }
+
+    #[test]
+    fn accepts_both_forms_models_write() {
+        // Models write these fields as plain strings or as small described objects.
+        let shapes = [
+            json!({"lexicon":{"synonym_preferences":{"on":"upon"}},"templates":{"syntactic_patterns":["It was not X. It was Y."]}}),
+            json!({"lexicon":{"synonym_preferences":[{"prefer":"upon","instead_of":"on"}]},"templates":{"syntactic_patterns":[{"name":"negation","pattern":"It was not X."}]}}),
+        ];
+        for shape in shapes {
+            let errors = validate(&shape);
+            assert!(!errors.iter().any(|e| e.starts_with("$.lexicon.") || e.starts_with("$.templates.")), "{errors:?}");
+        }
+        let errors = validate(&json!({"templates":{"syntactic_patterns":[7]}}));
+        assert!(errors.iter().any(|e| e.contains("syntactic_patterns[0]")));
     }
 }

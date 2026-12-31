@@ -1,9 +1,9 @@
 //! Deterministic post-processing: mandatory humanizer rules that must not
 //! depend on the model (em dashes, quote normalization, heading casing).
 
-use crate::filters;
 use crate::headings;
 use crate::spelling::{enforce_local_spelling, SpellingRules};
+use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -61,28 +61,135 @@ mod regression_tests {
         assert_eq!(count, 1);
         assert!(!text.contains(EM_DASH));
     }
+    #[test]
+    fn em_dash_replacement_fits_its_context() {
+        for (source, expected) in [
+            ("one — two", "one, two"),
+            ("one—two—three", "one, two, three"),
+            ("from 1914—1918", "from 1914-1918"),
+            ("| a | — |", "| a | - |"),
+            (
+                "## Cache design — why it matters",
+                "## Cache design: why it matters",
+            ),
+            ("— A. Writer", "\u{2013} A. Writer"),
+            ("\"Wait—\" he said", "\"Wait,\" he said"),
+            ("  - item — detail\nnext", "  - item, detail\nnext"),
+            ("- — none\n1. — foo", "- \u{2013} none\n1. \u{2013} foo"),
+            ("# — Title", "# \u{2013} Title"),
+            ("- [ ] — open", "- [ ] \u{2013} open"),
+            (
+                "See [a — b](https://e.org/A—B) — or https://e.org/C—D now",
+                "See [a, b](https://e.org/A—B), or https://e.org/C—D now",
+            ),
+        ] {
+            assert_eq!(enforce_no_em_dashes(source).0, expected, "{source}");
+        }
+    }
+    #[test]
+    fn emoji_policy_substitutes_or_removes_without_leaving_gaps() {
+        for (source, policy, expected) in [
+            ("Done ✅ today", "replace", "Done [OK] today"),
+            ("# 🚀 Launch", "replace", "# Launch"),
+            ("Ship it 🎉 now", "remove", "Ship it now"),
+            ("Ship it 🎉\nnow", "remove", "Ship it\nnow"),
+            ("Flags 🇨🇦 and 👩🏽‍💻 vanish", "remove", "Flags and vanish"),
+            // Plain text symbols carry meaning in tables and task lists.
+            ("| ✓ | ☐ | → |", "replace", "| ✓ | ☐ | → |"),
+            ("Keep 🎉", "none", "Keep 🎉"),
+            // A joiner without a second emoji must not take the next character.
+            ("Odd 🎉\u{200d}\nnext", "remove", "Odd\nnext"),
+            ("Odd 🎉\u{200d}[[QUOTE_0]]", "remove", "Odd [[QUOTE_0]]"),
+            ("Ship 👩\u{200d}⚕ it", "remove", "Ship it"),
+        ] {
+            assert_eq!(enforce_emoji_policy(source, policy).0, expected, "{source}");
+        }
+    }
 }
 
-/// Replace em dashes with a comma-safe alternative, preserving code fences.
+/// Markup that may stand in front of the first word of a line.
+static LINE_MARKUP_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^\s*(?:(?:[-*+]|\d+[.)]|#{1,6}|>|\[[ xX]\])(?:\s+|$))*$").unwrap());
+
+/// True when `before` ends inside a URL or a link destination.
+fn inside_link_target(before: &str) -> bool {
+    let word = before.rsplit(char::is_whitespace).next().unwrap_or(before);
+    ["](", "://"]
+        .iter()
+        .filter_map(|marker| word.rfind(marker).map(|at| &word[at + marker.len()..]))
+        .any(|target| !target.contains([')', '>']))
+}
+
+/// Replace em dashes with the punctuation that fits their position.
+///
+/// Prose takes a comma, headings a colon, numeric ranges and table cells a
+/// hyphen, and the start of a line or list item an en dash. Link targets are
+/// left alone. Code and quotations are masked before this pass runs.
 pub fn enforce_no_em_dashes(text: &str) -> (String, usize) {
+    if !text.contains(EM_DASH) {
+        return (text.to_string(), 0);
+    }
     let mut changes = 0usize;
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            out.push_str(line);
-            continue;
-        }
-        let mut replaced = String::with_capacity(line.len());
-        for ch in line.chars() {
-            if ch == EM_DASH {
-                changes += 1;
-                replaced.push_str(", ");
-            } else {
-                replaced.push(ch);
+        let (body, newline) = match line.strip_suffix('\n') {
+            Some(body) => (body, "\n"),
+            None => (line, ""),
+        };
+        let heading = body.trim_start().starts_with('#');
+        let mut rest = body;
+        let line_start = out.len();
+        while let Some(position) = rest.find(EM_DASH) {
+            let before = &rest[..position];
+            let run = rest[position..]
+                .chars()
+                .take_while(|c| *c == EM_DASH)
+                .count();
+            let after = &rest[position + run * EM_DASH.len_utf8()..];
+            if inside_link_target(&body[..body.len() - rest.len() + position]) {
+                out.push_str(&rest[..rest.len() - after.len()]);
+                rest = after;
+                continue;
+            }
+            changes += run;
+            let next = after.trim_start().chars().next();
+            out.push_str(before);
+            let previous = Some(&out[line_start..])
+                .filter(|start| !LINE_MARKUP_RE.is_match(start))
+                .and_then(|start| start.trim_end().chars().next_back());
+            let kept = out.trim_end_matches([' ', '\t']).len().max(line_start);
+            rest = after.trim_start_matches([' ', '\t']);
+            match (previous, next) {
+                // Attribution or dialogue line: a hyphen would start a list.
+                (None, Some(_)) => out.push_str("\u{2013} "),
+                (None, None) => out.push('\u{2013}'),
+                (Some('|'), _) | (_, Some('|')) => {
+                    out.push('-');
+                    rest = after;
+                }
+                (Some(a), Some(b)) if a.is_ascii_digit() && b.is_ascii_digit() => {
+                    out.truncate(kept);
+                    out.push('-');
+                }
+                (Some(_), Some(b)) => {
+                    out.truncate(kept);
+                    out.push(if heading { ':' } else { ',' });
+                    if !matches!(
+                        b,
+                        '"' | '\'' | '\u{201d}' | '\u{2019}' | ')' | ']' | '.' | '!' | '?'
+                    ) || rest.starts_with("[[")
+                    {
+                        out.push(' ');
+                    }
+                }
+                (Some(_), None) => {
+                    out.truncate(kept);
+                    out.push(',');
+                }
             }
         }
-        out.push_str(&replaced);
+        out.push_str(rest);
+        out.push_str(newline);
     }
     (out, changes)
 }
@@ -119,58 +226,92 @@ pub fn enforce_straight_single_quotes(text: &str) -> (String, usize) {
     (out, changes)
 }
 
-/// Remove/replace emoji according to policy (`remove` or `replace`).
+/// Pictographs in the symbol blocks that render as emoji without a selector.
+///
+/// Other characters there (check marks, ballot boxes, stars, arrows) are
+/// ordinary text symbols and often the only content of a table cell.
+const EMOJI_PRESENTATION: &[u32] = &[
+    0x2614, 0x2615, 0x267F, 0x2693, 0x26A1, 0x26AA, 0x26AB, 0x26BD, 0x26BE, 0x26C4, 0x26C5, 0x26CE,
+    0x26D4, 0x26EA, 0x26F2, 0x26F3, 0x26F5, 0x26FA, 0x26FD, 0x2705, 0x270A, 0x270B, 0x2728, 0x274C,
+    0x274E, 0x2753, 0x2754, 0x2755, 0x2757, 0x2795, 0x2796, 0x2797, 0x27B0, 0x27BF,
+];
+/// Characters that a zero-width joiner can attach to an emoji.
+fn is_joinable(ch: char) -> bool {
+    matches!(ch as u32, 0x2190..=0x2BFF | 0x1F000..=0x1FAFF)
+}
+
+const VARIATION_SELECTOR: char = '\u{FE0F}';
+const ZERO_WIDTH_JOINER: char = '\u{200D}';
+
+fn is_emoji(ch: char, next: Option<char>) -> bool {
+    let code = ch as u32;
+    match code {
+        0x1F1E6..=0x1F1FF | 0x1F300..=0x1FAFF | 0x2648..=0x2653 => true,
+        0x2600..=0x27BF => next == Some(VARIATION_SELECTOR) || EMOJI_PRESENTATION.contains(&code),
+        _ => false,
+    }
+}
+
+/// Remove emoji, or under `replace` substitute the configured text equivalent.
+///
+/// Emoji without an equivalent are removed under both policies, together with
+/// the space that would otherwise be left doubled or trailing.
 pub fn enforce_emoji_policy(text: &str, policy: &str) -> (String, usize) {
-    if policy == "none" || policy.is_empty() {
+    if policy != "remove" && policy != "replace" {
         return (text.to_string(), 0);
     }
+    let substitutions = crate::resources::emoji_substitutions();
+    let chars: Vec<char> = text.chars().collect();
     let mut changes = 0usize;
     let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        let is_emoji = matches!(ch as u32, 0x1F300..=0x1FAFF | 0x2600..=0x27BF | 0xFE0F);
-        if is_emoji {
-            changes += 1;
-            if policy == "replace" {
-                out.push(' ');
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index];
+        let substitute = (policy == "replace")
+            .then(|| substitutions.get(&ch))
+            .flatten();
+        if substitute.is_none() && !is_emoji(ch, chars.get(index + 1).copied()) {
+            // A stray selector has no meaning without the emoji it modified.
+            if ch != VARIATION_SELECTOR {
+                out.push(ch);
             }
-        } else {
-            out.push(ch);
+            index += 1;
+            continue;
+        }
+        changes += 1;
+        index += 1;
+        // Consume the rest of the cluster: flags, skin tones and joined emoji.
+        while let Some(&follower) = chars.get(index) {
+            let joined = chars[index - 1] == ZERO_WIDTH_JOINER && is_joinable(follower);
+            let flag = (0x1F1E6..=0x1F1FF).contains(&(ch as u32))
+                && chars[index - 1] == ch
+                && (0x1F1E6..=0x1F1FF).contains(&(follower as u32));
+            if follower == VARIATION_SELECTOR
+                || follower == ZERO_WIDTH_JOINER
+                || (0x1F3FB..=0x1F3FF).contains(&(follower as u32))
+                || joined
+                || flag
+            {
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        match substitute.filter(|value| !value.is_empty()) {
+            Some(value) => out.push_str(value),
+            None => {
+                let gap_before = out.is_empty() || out.ends_with([' ', '\n']);
+                match chars.get(index) {
+                    Some(' ') if gap_before => index += 1,
+                    Some('\n') | None => out.truncate(out.trim_end_matches(' ').len()),
+                    _ => {}
+                }
+            }
         }
     }
     (out, changes)
 }
-/// Deterministic spelling enforcement that leaves protected regions verbatim.
-///
-/// Mirrors `enforce_local_spelling_guarded`: base64 images, non-voice blocks
-/// (blockquotes, references, footnotes), inline citations, and optionally
-/// multi-word quotes are masked, the spelling pass runs on the remainder, and
-/// placeholders are restored in reverse order.
-pub fn enforce_local_spelling_guarded(
-    text: &str,
-    locale: &str,
-    rules: &SpellingRules,
-    preserve_multiword_quotes: bool,
-) -> (String, usize) {
-    if text.is_empty() || locale == "none" || rules.is_empty() {
-        return (text.to_string(), 0);
-    }
-    let (mut guarded, base64_map) = filters::strip_base64_images(text);
-    let (next, frozen_map) = filters::mask_non_voice_blocks(&guarded);
-    guarded = next;
-    let (next, quote_map) = if preserve_multiword_quotes {
-        filters::mask_quoted_passages(&guarded)
-    } else {
-        (guarded, BTreeMap::new())
-    };
-    guarded = next;
-    let (next, citation_map) = filters::mask_inline_citations(&guarded);
-    guarded = next;
-    let (mut spelled, replacements) = enforce_local_spelling(&guarded, locale, rules);
-    for map in [&citation_map, &quote_map, &frozen_map, &base64_map] {
-        spelled = filters::restore_placeholders(&spelled, map);
-    }
-    (spelled, replacements)
-}
+
 /// Normalize a configured locale, treating unsupported names as disabled.
 fn normalize_locale(value: &Value) -> String {
     let mode = value.as_str().unwrap_or("").trim().to_lowercase();
@@ -233,6 +374,60 @@ fn parse_by_level(raw: Option<&Value>) -> BTreeMap<usize, String> {
         );
     }
     out
+}
+
+/// Let the author's measured habits override the general writing rules.
+///
+/// Turns off the em-dash ban for an author who uses em dashes, and returns the
+/// titles of supplied rules that it removed because the author does the opposite.
+pub fn respect_author_habits(fingerprint: &Value, tunables: &mut Value, rules: &mut Vec<Value>) -> Vec<String> {
+    if tunables["humanizer_mandatory"]["respect_author_habits"].as_bool() == Some(false) {
+        return Vec::new();
+    }
+    let measured = &fingerprint["measurements"];
+    let rate = |section: &str, name: &str| measured[section][name].as_f64();
+    let conflicts = &tunables["humanizer_conflicts"];
+    let limit = |name: &str, default: f64| conflicts[name].as_f64().unwrap_or(default);
+    let dashes = measured["punctuation"]["rates_per_1000w"]["em_dashes"]
+        .as_f64()
+        .is_some_and(|found| found > 0.0 && found >= limit("em_dash_keep_rate", 0.5));
+    let hedges = rate("stance_signals", "hedge_rate").is_some_and(|found| found >= limit("hedge_keep_rate", 1.0));
+    let impersonal = rate("stance_signals", "first_person_rate")
+        .is_some_and(|found| found < limit("first_person_keep_rate", 0.5));
+    let contractions = rate("orthography_signals", "contractions_rate");
+    let contracts = contractions.is_some_and(|found| found >= limit("contractions_avoid_threshold", 2.0));
+    let spells_out = contractions.is_some_and(|found| found < limit("contractions_use_threshold", 0.5));
+    let favourites = crate::style_profile::usable_profile(fingerprint)
+        .map(|profile| crate::style_profile::word_habits(&profile, usize::MAX)["uses_more_than_most_writers"].clone())
+        .unwrap_or_default();
+
+    let mut removed = Vec::new();
+    rules.retain(|rule| {
+        let title = rule["title"].as_str().unwrap_or("").to_lowercase();
+        let watched: Vec<String> = rule["words_to_watch"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|word| word.as_str().map(str::to_lowercase))
+            .collect();
+        let about = |topic: &str| title.contains(topic) || watched.iter().any(|word| word.contains(topic));
+        let conflict = (dashes && about("em dash"))
+            || (hedges && about("hedging"))
+            || (impersonal && (title.contains("use \"i\"") || title.contains("first person")))
+            || (contracts && about("contraction") && title.contains("avoid"))
+            || (spells_out && about("contraction") && title.contains("use"))
+            || watched.iter().flat_map(|word| word.split(['/', ',']).flat_map(|part| part.split(" or "))).any(|word| {
+                favourites.as_array().is_some_and(|list| list.iter().any(|known| known == word.trim()))
+            });
+        if conflict {
+            removed.push(rule["title"].as_str().unwrap_or("untitled rule").to_string());
+        }
+        !conflict
+    });
+    if dashes {
+        tunables["humanizer_mandatory"]["avoid_em_dashes"] = serde_json::json!(false);
+    }
+    removed
 }
 
 /// Resolve mandatory humanizer settings from a tunables document.
@@ -347,12 +542,13 @@ fn compile_allowlist(patterns: &[String]) -> Vec<Regex> {
 
 /// Apply the mandatory humanizer rules in the same order as
 /// `apply_fingerprint.py`, returning the rewritten text plus change records.
+///
+/// Both inputs must still be masked: these rules edit everything they see.
 pub fn apply_mandatory_humanizer(
     source_markdown: &str,
     rewritten_markdown: &str,
     conf: &HumanizerMandatory,
     spelling_rules: &SpellingRules,
-    preserve_multiword_quotes: bool,
 ) -> PostprocessResult {
     let mut text = rewritten_markdown.to_string();
     // Record actual edits so the final report can identify which rules affected the text.
@@ -422,12 +618,8 @@ pub fn apply_mandatory_humanizer(
     }
 
     if conf.force_local_spelling_rules != "none" {
-        let (next, replacements) = enforce_local_spelling_guarded(
-            &text,
-            &conf.force_local_spelling_rules,
-            spelling_rules,
-            preserve_multiword_quotes,
-        );
+        let (next, replacements) =
+            enforce_local_spelling(&text, &conf.force_local_spelling_rules, spelling_rules);
         text = next;
         if replacements > 0 {
             changes.push(PostprocessChange {

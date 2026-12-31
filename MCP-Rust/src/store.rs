@@ -81,31 +81,64 @@ pub fn save(
     let guid = uuid::Uuid::new_v4().to_string();
     let fp_path = fingerprint_path(dir, &guid).ok_or("invalid generated GUID")?;
     let meta_path = meta_path(dir, &guid).ok_or("invalid generated GUID")?;
-    std::fs::write(
-        &fp_path,
-        serde_json::to_string_pretty(fingerprint).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("cannot write {}: {e}", fp_path.display()))?;
-    std::fs::write(
-        &meta_path,
-        serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("cannot write {}: {e}", meta_path.display()))?;
+    let pretty = |value: &serde_json::Value| serde_json::to_string_pretty(value).map_err(|e| e.to_string());
+    // The fingerprint goes last: once it exists, the entry is complete.
+    write_atomically(&meta_path, &pretty(meta)?)?;
+    if let Err(error) = pretty(fingerprint).and_then(|body| write_atomically(&fp_path, &body)) {
+        let _ = std::fs::remove_file(&meta_path);
+        return Err(error);
+    }
     Ok(guid)
+}
+
+/// Write through a temporary file so readers never see a partial document.
+///
+/// Errors returned to clients name the store, not its location on this machine.
+fn write_atomically(path: &Path, body: &str) -> Result<(), String> {
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, body)
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&temporary);
+            eprintln!("error: cannot write {}: {e}", path.display());
+            format!("cannot write to the fingerprint store: {e}")
+        })
 }
 
 /// Load a stored fingerprint by GUID.
 pub fn load(dir: &Path, guid: &str) -> Result<serde_json::Value, String> {
     // Validation happens inside `fingerprint_path`, the single choke point.
     let path = fingerprint_path(dir, guid).ok_or_else(|| "invalid GUID".to_string())?;
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let raw = std::fs::read_to_string(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("no stored fingerprint has the GUID {guid}")
+        } else {
+            eprintln!("error: cannot read {}: {e}", path.display());
+            format!("cannot read stored fingerprint {guid}: {e}")
+        }
+    })?;
     serde_json::from_str(&raw).map_err(|e| format!("invalid fingerprint JSON: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_fingerprints_are_complete_and_errors_hide_paths() {
+        let dir = std::env::temp_dir().join(format!("stylometric-store-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fingerprint = serde_json::json!({"profile_id": "p"});
+        let guid = save(&dir, &fingerprint, &serde_json::json!({"m": 1})).unwrap();
+        assert_eq!(load(&dir, &guid).unwrap(), fingerprint);
+        // The entry and its metadata, with no temporary files left behind.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let missing = load(&dir, "unknown").unwrap_err();
+        assert!(missing.contains("unknown") && !missing.contains(dir.to_str().unwrap()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let error = save(&dir, &fingerprint, &serde_json::json!({})).unwrap_err();
+        assert!(!error.contains(dir.to_str().unwrap()), "{error}");
+    }
 
     #[test]
     fn all_guid_path_helpers_reject_unsafe_values() {

@@ -1,4 +1,8 @@
-config.llm.json
+# Your own LLM settings. They override the tracked templates of the same name
+# (config.llm.json, config.llm.roster.json), which must never hold a real key.
+*.private.json
+/examples/quickstart/out/
+
 test/
 __pycache__
 tests/_artifacts/
@@ -9,14 +13,13 @@ db-priv
 COMMERCIALIZATION.md
 background/ROADMAP.md
 description.md
-config.llm.roster.json
 config.llm.roster_local.json
 OS_models.json
 fingerprint_store/
-requirements.txt
 db-priv/README.md
 stylo.sh
 config.llm_OLD.json
+config.llm_local.json
 config.llm_Gemma-SEA-LION.json
 config.llm_Olmo.json
 config.llm_catgpt.json
@@ -34,3 +37,11 @@ excluded
 DESCRIPTION.md
 /humanizer_rules.mcp.cache.json
 /.humanizer-mcp-*
+
+# Private or generated files that were once committed by accident
+/Lithonia.md
+/ROADMAP.md
+/description.pdf
+/scripts/Nico.json
+/Research-Paper_TE.md*
+/config.llm.roster (copy).json

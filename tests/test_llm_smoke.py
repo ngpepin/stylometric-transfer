@@ -1,3 +1,4 @@
+import copy
 import os
 import sys
 import unittest
@@ -27,19 +28,8 @@ class TestLLMSmoke(unittest.TestCase):
             except OSError as exc:
                 raise unittest.SkipTest(f"LLM endpoint not reachable ({host}:{port}): {exc}")
         # Keep this minimal to reduce cost and latency.
-        cfg = af.LLMConfig(
-            api_key=cfg.api_key,
-            base_url=cfg.base_url,
-            model=cfg.model,
-            max_tokens=64,
-            temperature=0.0,
-            timeout_seconds=cfg.timeout_seconds,
-            extra_headers=cfg.extra_headers,
-            max_prompt_tokens=cfg.max_prompt_tokens,
-            max_retries=min(cfg.max_retries, 2),
-            backoff_base_seconds=cfg.backoff_base_seconds,
-            backoff_max_seconds=cfg.backoff_max_seconds,
-        )
+        cfg = copy.copy(cfg)
+        cfg.max_tokens, cfg.temperature, cfg.max_retries = 64, 0.0, min(cfg.max_retries, 2)
         messages = [
             {"role": "system", "content": "Return a brief response."},
             {"role": "user", "content": "Reply with OK."},

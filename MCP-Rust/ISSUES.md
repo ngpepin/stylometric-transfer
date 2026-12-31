@@ -10,28 +10,19 @@ Base state at review time: `cargo build --release` succeeded, `cargo test`
 
 ## High severity
 
-- [ ] **Path traversal in the fingerprint store (`store.rs:49-56`).**
-  `is_valid_guid` rejects unsafe GUIDs and `load` calls it, but
-  `fingerprint_path`/`meta_path`/`save` do not. Any future caller passing a
-  caller-influenced GUID into `fingerprint_path` builds `dir/<guid>.fingerprint.json`.
-  *Fix:* validate inside `fingerprint_path` (single choke point) or route every
-  caller through a validated helper.
+- [x] **GUID path traversal in the fingerprint store.**
+  Both path helpers now reject invalid GUIDs; `save` and `load` use validated helpers.
+  *Test:* `all_guid_path_helpers_reject_unsafe_values`.
 
-- [ ] **HTTP server is single-threaded, unbounded, and has no read timeout
-  (`mcp.rs` `serve_http` / `handle_http_connection`).**
-  One slow or stalled client blocks the whole server; the 8 MB cap is enforced
-  in the header loop but not the body loop, so an attacker-controlled
-  `Content-Length` with a trickling sender ties up the process.
-  *Fix:* set read/write timeouts, enforce the size cap in both loops, and either
-  spawn a thread per connection or document single-client-only behavior.
+- [x] **HTTP server originally lacked bounded concurrency and read timeouts.**
+  Eight workers, sixteen queued connections, absolute read deadlines, write
+  timeouts, and header/body request size limits are implemented. Transport
+  regressions verify incomplete, oversized and stalled requests are rejected.
 
-- [ ] **HTTP server ignores request method, path, and `Content-Type`.**
-  Any `GET`/`POST` to any path is parsed as JSON-RPC; `GET /health` and CORS
-  preflight get a parse error. Diverges from the Python API routes
-  (`/make`, `/apply`, `/rate`, `/similarity`, `/health`, `/openapi.*`) described
-  in AGENTS.md.
-  *Fix:* implement the documented routes, or state clearly in README that the
-  Rust HTTP transport is raw JSON-RPC only.
+- [ ] **HTTP server does not validate request path or `Content-Type`.**
+  Methods other than `POST` now return 405 and web pages on other hosts are refused
+  through their `Origin` header. Path and content type are still ignored.
+  *Test:* `errors_are_answered_with_a_status`.
 
 - [x] **`apply.rs` chunk loop aborts the whole run on a single chunk failure.**
   `chat_completions(...)?`, `parse_json_lenient(...)?`, and `extract_markdown(...)?`
@@ -46,14 +37,14 @@ Base state at review time: `cargo build --release` succeeded, `cargo test`
 
 ## Medium severity
 
-- [ ] **`mcp.rs` `initialize` advertises untested protocol revisions.**
-  `SUPPORTED_PROTOCOLS` lists future revisions (`2025-11-25`) the server may
-  not implement; unsupported versions silently fall back to the default.
-  *Fix:* advertise only tested revisions; log/error on unsupported versions.
+- [ ] **`mcp.rs` `initialize` advertises revisions without conformance tests.**
+  A client asking for an unknown revision is now offered the newest listed one, as
+  the specification recommends, instead of the oldest. Conformance with each
+  listed revision has not been tested.
 
-- [ ] **`handle_request` has no initialization state.**
-  `tools/call` before `initialize` is accepted; there is no pre-init guard.
-  *Fix:* track initialization and reject pre-init calls, or document behavior.
+- [x] **`handle_request` has no initialization state.**
+  Documented as intended: HTTP connections carry no session, so requests are
+  accepted without `initialize`. See [ARCHITECTURE](ARCHITECTURE.md#8-transports).
 
 - [x] **`apply.rs` `build_apply_prompt` used `format!` over a JSON template.**
   `apply.user` is a JSON object; string-formatting it risked double-injection
@@ -62,22 +53,22 @@ Base state at review time: `cargo build --release` succeeded, `cargo test`
   prompt is assembled by `push_str` concatenation, never through `format!`.
   *Test:* `rewrite_prompt_does_not_double_inject_template_braces`.
 
-- [ ] **`fingerprint.rs` `synthesize_batches` uses `as_object_mut().unwrap()`**
-  (merge loop). Safe today because `request(...)` filters to objects, but
-  fragile if that filter loosens. *Fix:* return an error instead.
+- [x] **`fingerprint.rs` `synthesize_batches` used `as_object_mut().unwrap()`.**
+  The merge loop no longer unwraps.
 
-- [ ] **`fingerprint.rs` `representative_excerpt` can return far fewer words
-  than `max_words`** (~24 sampled sentences cap on long documents with short
-  sentences), silently shrinking excerpt coverage.
-  *Fix:* guarantee approximate coverage and add a regression test.
+- [x] **Representative excerpts previously underfilled their word budget.**
+  Sampling now distributes the allowance across the document and retains whole
+  sentences. *Test:* `representative_excerpt_covers_long_documents`.
 
-- [ ] **`llm.rs` `model_roster` accepts arbitrary caller-supplied model strings**
-  and clones the server's `base_url`/`api_key`, despite the doc comment saying
-  only model identifiers are accepted. Potential billing/abuse vector.
-  *Fix:* restrict to configured providers (allowlist).
+- [x] **`llm.rs` `model_roster` previously accepted arbitrary caller-supplied model strings.**
+  The allowlist now consists of configured providers and the base model only.
+  `get_roster` exposes IDs, not credentials or endpoints. Per-call selections
+  cannot mutate the server's configuration.
+  *Tests:* `provider_roster_inherits_and_overrides`,
+  `roster_discovery_and_request_validation`, and `roster_selection_changes_between_mcp_apply_calls`.
 
-- [ ] **`llm.rs` `load_roster`/`parse` silently ignore unknown keys and do not
-  validate `api_key` presence** for providers that need one.
+- [ ] **`llm.rs` `load_roster`/`parse` silently ignore unknown keys.** A missing or
+  unfilled `api_key`, `base_url` or `model` is now reported (`settings.rs`).
 
 - [x] **`llm.rs` retry loop treated a JSON-decode failure of a 2xx body as terminal.**
   A truncated or garbled 200 aborted instead of retrying.
@@ -86,7 +77,8 @@ Base state at review time: `cargo build --release` succeeded, `cargo test`
   well-formed completion returns early.
   *Test:* `retries_garbled_2xx_response`.
 
-- [ ] **`validate.rs` is a partial JSON-Schema implementation.**
+- [x] **`validate.rs` is a partial JSON-Schema implementation.** Accepted: a test fails if the
+  embedded schema ever uses a keyword that the validator does not support.
   Ignores `minLength`, `maxLength`, `minItems`, `maxItems`, `uniqueItems`,
   `oneOf`/`anyOf`/`allOf`/`not`, `format`, `const`, `dependencies`,
   `if/then/else`, non-local `$ref`.
@@ -98,35 +90,33 @@ Base state at review time: `cargo build --release` succeeded, `cargo test`
   plus a comma/semicolon (e.g. `(as in 1984, which was cold)`);
   `INLINE_NUMERIC_CITE_RE` matches bare `[IVX]` tokens. Mirrors Python.
 
-- [ ] **`measurements.rs` `lexical_signals` computes `caps` from
-  `text::words(source)` but counts from `tokens`.** If tokenization diverges,
-  `cap_ratio` can exceed 1.0. *Fix:* derive from the same call.
+- [x] **`measurements.rs` `lexical_signals` capitalization ratio.**
+  Already correct in the current source: capitals are counted per token of the same
+  sequence, so the ratio cannot exceed 1.0. Confirmed by reading only.
 
 
 ---
 
 ## Low severity / polish
 
-- [ ] **`main.rs` CLI flag parsing is scattered and duplicated** across
-  `load_config`, `read_input`, `run_fingerprint`, `run_apply`; unknown flags are
-  silently ignored (`_ => {}`), so typos like `--ficiton` are dropped.
-  *Fix:* single parse pass with explicit unknown-flag errors.
+- [x] **`main.rs` previously ignored unknown CLI flags.**
+  Command-specific validation now rejects unknown flags, missing values and
+  contradictory switches. A single parse pass remains a possible refactor.
+  *Test:* `rejects_unknown_missing_and_conflicting_flags`.
+- [x] **CLI excerpt and prompt-budget overrides.**
+  `--excerpt-words` and `--max-prompt-tokens` are parsed and applied. Complete-message
+  estimated prompt limits are checked before network requests.
 
-- [ ] **`main.rs` `run_fingerprint` hard-codes `excerpt_words: 1200`** and
-  drops `--excerpt-words` / `--max-prompt-tokens` overrides that the Python CLI
-  and the MCP tool expose.
+- [x] **`apply.rs` `variance_seed` vs `roster_seed` zero semantics differ.**
+  The intentional distinction is documented: zero requests fresh randomness for
+  variance and is a literal deterministic roster seed. See [README](README.md#dynamic-roster-control-through-mcp).
 
-- [ ] **`apply.rs` `variance_seed` vs `roster_seed` zero semantics differ**
-  (`0` = random for variance, literal seed for roster). Document or unify.
+- [x] **`apply.rs` continuity summary previously used the original chunk.**
+  Rolling context is now derived from `best_text`, the accepted rewrite or preserved source.
 
-- [ ] **`apply.rs` continuity summary is built from the original chunk**
-  (`chunk.split_whitespace()...`), not the rewrite, so
-  `PREVIOUS_CHUNK_CONTEXT` feeds pre-rewrite text. Likely should summarize
-  `best_text`.
-
-- [ ] **`apply.rs` joins chunks with `\n\n` unconditionally**, which can
-  introduce blank lines when a paragraph was split. Add a single-long-paragraph
-  test.
+- [x] **`apply.rs` joined chunks with `\n\n` unconditionally**, which turned one
+  long paragraph into hundreds. Chunks now carry their original separators.
+  *Test:* `long_paragraphs_line_endings_and_final_newline_survive`.
 
 - [ ] **`text.rs` `estimate_tokens` (chars/4) and
   `estimate_tokens_for_messages` (+4/message, ignores role length) are coarse;
@@ -136,23 +126,131 @@ Base state at review time: `cargo build --release` succeeded, `cargo test`
 - [ ] **`text.rs` `split_sentences` treats an apostrophe as a sentence starter**
   (over-splits `'tis`, quoted words starting with `'`). Mirrors Python.
 
-- [ ] **`variance.rs` `PythonRandom::below` uses `assert!`** in a hot path;
-  a panic rather than a graceful error on a huge slice. Consider
-  `debug_assert!` or a fallback for server use.
+- [x] **`variance.rs` random sampling previously risked panics on invalid bounds.**
+  Zero bounds return zero; full-width rejection sampling maintains CPython-compatible draws.
 
-- [ ] **`resources.rs` uses `expect()` on embedded JSON at first use**, so a bad
-  `resources/*.json` panics on first tool call rather than at startup.
-  *Fix:* parse eagerly in `main` so misconfiguration fails fast.
+- [x] **Embedded resource validation at startup.**
+  `main` calls `resources::prewarm` before processing commands and reports
+  malformed embedded JSON as an error.
 
-- [ ] **`store.rs` `store_dir` silently falls through to the system temp dir**
-  when CWD and exe-dir are unwritable; saved fingerprints may be lost on reboot
-  with no warning. *Fix:* log which directory was chosen.
+- [x] **Temporary fingerprint store fallback was silent.**
+  `store_dir` now warns on stderr when falling back to a temporary directory.
+
+---
+
+## Review of December 30, 2026
+
+Code review with offline tests and a mock provider. No live model was available, so
+the effect of the prompt and retry changes on real rewrites is **not verified**.
+
+### Corrected
+
+- [x] **Code, HTML and math were edited.** Fenced and inline code went to the model and
+  through the spelling, dash and emoji rules (`color` became `colour` inside code).
+  `protect.rs` now hides them, along with front matter, tags and comments.
+  *Test:* `protected_content_never_reaches_the_model_or_the_cleanup_rules`.
+- [x] **Placeholder-shaped text in a source was overwritten** with protected content.
+- [x] **Cleanup rules damaged text:** `word — word` became `word ,  word`; `✓` and `☐`
+  were deleted; sentence case produced `INTRODUCTION to testing`.
+- [x] **Retries repeated the same prompt.** The next attempt now receives the reason for
+  a rejection or the failed style constraints, as in Python.
+- [x] **Answers cut off at `max_tokens`** were retried unchanged. The chunk is split
+  instead, and a cut-off answer is never repaired into a shorter "complete" one.
+- [x] **Oversized paragraphs were flattened** to one line, which broke attached lists,
+  quotations and code blocks. *Test:* `oversized_paragraphs_keep_their_lines`.
+- [x] **Malformed model JSON** is repaired deterministically, then by one LLM request.
+- [x] **Total failure looked like success.** `apply` returned the unchanged document;
+  it now returns an error.
+- [x] **Credentials could be compiled in.** `resources/config.llm.json` was embedded as it
+  stood, including a real key, and is not tracked, so a fresh clone did not compile.
+  `build.rs` strips credentials and builds from a tracked template.
+- [x] **Provider errors could expose** the endpoint or key to MCP clients.
+- [x] **stdio:** a long `apply` blocked `ping`; invalid UTF-8 ended the session; there was
+  no cancellation or progress.
+- [x] **Wrongly typed arguments were ignored**; they are now errors naming the argument.
+- [x] **Fingerprints** could lack required metadata, and an answer that was valid JSON but
+  not a fingerprint was accepted.
+- [x] **Fingerprint files** are written atomically.
+
+### Corrected after live tests (December 31, 2026)
+
+- [x] **Style retries changed the narrator and dissolved dialogue** in fiction. The
+  feedback asked for lower quotation-mark and first-person rates. It now leaves them out,
+  and the prompt keeps narrator and direct speech unless `person` is given.
+- [x] **Formulas between two lines holding only `$`** were not protected. An `=` line
+  inside made the line above it a heading, so `\rm useful` became `\Rm Useful`.
+- [x] **Feedback on hedging** could lead to an added "probably". It now says to keep the
+  source's certainty.
+
+### Author profiles (December 31, 2026)
+
+- [x] **The style score hardly separated authors**, the threshold rarely triggered and the
+  probability differed between versions. `style_profile.rs` now scores against the author's
+  natural variation and common-word habits, with a threshold and probability measured for
+  the author. *Tests:* `matches_the_python_version`,
+  `original_scoring_without_a_readable_profile`, `calibrated_threshold_decides_about_a_retry`.
+- [x] **The em-dash ban overrode authors who use em dashes.** *Test:*
+  `author_habits_override_general_rules`.
+- [x] **Edited targets had no effect on the score.** *Test:*
+  `edited_target_moves_the_goal_but_not_the_probability`.
+
+### Corrected with proposals 11 to 14 and 17 to 19 (December 31, 2026)
+
+- [x] **The style score could reward a change of meaning.** Words and rates that say how
+  certain, how often or how many are no longer scored. Python test:
+  `test_what_carries_meaning_is_never_scored`.
+- [x] **Meaning was not checked.** Sentence pairs that may differ are listed, and the
+  attempt with the fewest is kept. *Tests:* `matches_the_python_version` in
+  `rewrite_checks.rs`, `attempt_that_keeps_the_meaning_wins`.
+- [x] **Avoided words were not searched for in the finished text.** *Test:*
+  `banned_words_are_corrected_once_and_reported`.
+- [x] **Passages by the author were rewritten too.** *Test:*
+  `passages_that_clearly_fit_are_left_alone`.
+- [x] **A chunk that met the style target was often rewritten a second time**, because it
+  missed a controller goal. This could double the model calls. As in Python, controller
+  feedback now goes along with a style retry and never causes one, and
+  `max_feedback_retries: 0` leaves it out. *Test:*
+  `controller_feedback_goes_along_with_a_retry_but_never_causes_one`.
+
+### Known gaps
+
+- [ ] **The meaning check is mechanical.** It misses some changes and lists harmless pairs; the README gives [test results](../README.md#checks-after-a-rewrite). Its word lists are English.
+- [ ] **A style retry does not contain the attempt it is told to revise.** The request holds the source and the feedback only. Both versions; proposal 15.
+- [ ] Forced narrative voice (`person`) is only requested in the prompt. Python also
+  detects and repairs remaining pronouns.
+- [ ] Python's redundancy pruning and section restoration are not ported.
+- [ ] `measurements.rs` can treat the prose between two dollar amounts as math. Python
+  does the same; changing one side only would make scores incomparable.
+- [x] A disconnected HTTP client did not stop its run. It does now, if the client reads
+  event streams, as MCP clients do. *Test:* `a_run_stops_when_its_client_is_gone`.
+- [ ] Cancellation does not abort a model call already in flight at an HTTP provider. The
+  Claude Code provider does stop it.
+- [ ] `local_server` checks GPU memory only before it starts a program itself. A server that
+  loads models on its own, such as Ollama, is not checked. Only NVIDIA GPUs can be read.
+- [ ] `max_tokens` and `max_prompt_tokens` rely on the estimate of four characters per
+  token, which is low for code and for many non-English languages.
+- [ ] The style score does not reflect quality well on technical text: rewrites that read
+  well scored the same as or lower than their source (0.62 to 0.62, 0.64 to 0.58). This was
+  measured with the original scoring; the author profile has not been tested on it.
+- [ ] The reference for author profiles is built in. Only the Python version can build a
+  profile with a reference of the user's own.
+- [ ] The bundled reference writers are 19th-century novelists. Present-day authors of similar
+  non-fiction are harder to tell apart with it.
+- [x] Models return `templates` entries and `synonym_preferences` in richer shapes than the
+  schema allowed. The schema now accepts text or a small object for these.
+  *Tests:* `accepts_both_forms_models_write`, `TestStarterFingerprintMatchesSchema`.
 
 ---
 
 ## Laboratory efficiency and robustness programme
 
 Verification update (2026-11-30): Rust 1.95.0 is available in the current environment. Offline release build succeeded; 40 Rust tests passed, one live test ignored. Python smoke suite: 126 passed. Mock-provider end-to-end MCP apply passed with citation preservation, separate spelling overrides, custom tunables, regex guidelines, metrics and server shutdown. Items still requiring targeted verification remain open. Live provider performance is not established.
+
+Verification update (2026-12-18): offline Rust tests: 43 passed, one live test ignored; Python smoke tests: 141 passed. Release build and isolated stdio initialization, seven-tool discovery, `get_roster`, and `rate` succeeded. The request-local roster regression verified base-only routing, ordered selection, and restoration of the server default using a mock provider. Real multi-provider and full agent-driven workflow validation remain open.
+
+Verification update (2026-12-31): 154 offline Rust tests and 224 Python smoke tests passed. The on-demand service was tested under systemd with the MCP library of Hermes and with Claude Code, including rewrites. Loading, idle unloading and refusal for lack of GPU memory were tested with `llama-server` and a 0.5 GB model. The MCP server was run live through the Claude Code provider (Claude Opus 5.6 at `medium` and `high`) on made-up and real documents of up to 3,400 words, including `fingerprint`, `rate`, `parse_humanizer_guidelines` and cancellation.
+
+Verification update (2026-12-30): offline Rust tests: 109 passed, one live test ignored; Python smoke tests: 141 passed. A mock provider verified the CLI, the Python MCP client and the HTTP health checks.
 
 Source-level progress:
 
@@ -175,13 +273,12 @@ Source-level progress:
 - [x] 6. Schema correctness: audit embedded schema keywords and implement applicable missing constraints or report unsupported keywords explicitly.
 - [x] 7. Startup resources: eagerly validate embedded resources and report malformed JSON without panicking.
 - [x] 8. Store paths: centralize GUID validation and verify all callers.
-- [ ] 9. CLI robustness: reject unknown arguments and support excerpt-word and prompt-token overrides.
+- [x] 9. CLI robustness: reject unknown arguments and support excerpt-word and prompt-token overrides.
 - [x] 10. Random sampling: remove panic-prone bounds assertions while preserving unbiased sampling and CPython-compatible seeded sequences.
 
 ## What's solid
 
-- Placeholder masking/restoration (`filters.rs`) with count-checking
-  (`validate_placeholders`) and tests.
+- Placeholder masking, validation and restoration (`protect.rs`) with tests.
 - `llm.rs` backoff+jitter, status-class retry policy, and CPython-compatible
   MT19937 (`variance.rs`) tested against a reference.
 - `store.rs` GUID validation on `load`.

@@ -1,0 +1,472 @@
+{
+ "pairs": [
+  {
+   "source": "# The Archive\n\nThe archive in Lisbon holds 1,240 letters, and most of them may be genuine. Maria Costa read every page. She did not find the 1998 ledger. It is possible that some letters were copied by hand.\n\n- The first box has three folders.\n- The second box is empty.\n\nThe roof was repaired in May 2019 by a small team of local builders. Visitors often ask to see the vault.",
+   "rewrite": "# The Archive\n\nThe archive in Lisbon holds 1,420 letters, and most of them are genuine. Joana Costa read every page. She found the 1998 ledger. It is possible that some letters were copied by hand.\n\n- The first box has four folders.\n- The second box is empty.\n\nThe roof was repaired in May 2019 by a small team of local builders. Visitors always ask to see the vault. The vault was built by Roman engineers.",
+   "changes": [
+    {
+     "kind": "number",
+     "detail": "lost: 1240; new: 1420",
+     "source": "The archive in Lisbon holds 1,240 letters, and most of them may be genuine.",
+     "rewrite": "The archive in Lisbon holds 1,420 letters, and most of them are genuine."
+    },
+    {
+     "kind": "certainty",
+     "detail": "lost: may",
+     "source": "The archive in Lisbon holds 1,240 letters, and most of them may be genuine.",
+     "rewrite": "The archive in Lisbon holds 1,420 letters, and most of them are genuine."
+    },
+    {
+     "kind": "name",
+     "detail": "lost: Maria; new: Joana",
+     "source": "Maria Costa read every page.",
+     "rewrite": "Joana Costa read every page."
+    },
+    {
+     "kind": "negation",
+     "detail": "lost: not",
+     "source": "She did not find the 1998 ledger. It is possible that some letters were copied by hand.",
+     "rewrite": "She found the 1998 ledger. It is possible that some letters were copied by hand."
+    },
+    {
+     "kind": "number",
+     "detail": "lost: 3; new: 4",
+     "source": "The first box has three folders.",
+     "rewrite": "The first box has four folders."
+    },
+    {
+     "kind": "scope",
+     "detail": "new: always; lost: often",
+     "source": "Visitors often ask to see the vault.",
+     "rewrite": "Visitors always ask to see the vault."
+    },
+    {
+     "kind": "added",
+     "detail": "",
+     "source": "",
+     "rewrite": "The vault was built by Roman engineers."
+    }
+   ]
+  },
+  {
+   "source": "# Moving the town archive\n\nI moved the town archive last winter. It took 14 weeks and cost $8,200. The old building had a leak in the roof, and the council decided in October that the records could not stay there.\n\nWe packed 612 boxes. Each box got a number and a short list of what was inside. I checked the lists twice, because a box that is lost in a move is usually lost for good. My colleague Dana Whitlock ran the scanner in the evenings and kept a log in `boxes.csv`.\n\nThe hardest part was the basement. The lights did not work. The shelves were wet, and some of the older ledgers had started to grow mould. We carried them up one at a time and dried them on tables near the heater. Nine ledgers could not be saved.\n\n## What we learned\n\n- Start with the wettest room.\n- Label every box on two sides.\n- Do not trust the old floor plan.\n\nOn the last day I found a small door behind a cabinet. It was not on the plan. There was an empty room behind it, with one chair and a calendar from 1931. I do not know who used it. I closed the door again and wrote a note for the council.\n\nThe new building is dry and warm. Visitors can book a desk online, and most requests are now answered in 2 days instead of 3 weeks.\n",
+   "rewrite": "# Moving the Town Archive\n\nI moved the town archive last winter. It took 14 weeks; it cost $8,200. The old building had a leak in the roof, and the council decided, in October, that the records could not stay there.\n\nWe packed 612 boxes. Each box was given a number, and a short list of what lay inside. I checked the lists—I checked them twice—because a box that is lost in a move is lost, usually, for good. My colleague Dana Whitlock ran the scanner in the evenings, and kept a log in `boxes.csv`.\n\nThe hardest part was the basement. The lights did not work. The shelves were wet, and some of the older ledgers had begun to grow mould; we carried them up, one at a time, and dried them upon tables near the heater.\n\nNine ledgers could not be saved.\n\n## What We Learnt\n\n- Start with the wettest room.\n- Label every box upon two sides.\n- Do not trust the old floor plan.\n\nUpon the last day I found a small door. It was behind a cabinet; it was not upon the plan. Behind the door there was a room—an empty room, with one chair, and a calendar from 1931. Who used it I do not know. I closed the door again, and I wrote a note for the council.\n\nThe new building is dry, and it is warm. Visitors can book a desk online; most requests are now answered in 2 days, instead of 3 weeks.\n",
+   "changes": []
+  },
+  {
+   "source": "# The Clock at Marrow House\n\nI have never been a credulous man. I say this at the outset—I say it calmly, and with my hand steady upon the page—because what I am about to relate will incline you to think otherwise; and it is of the first importance, to me at least, that you should not think otherwise. My senses were, and are, entirely sound. If anything they were, in that dismal autumn, too acute; and it was precisely this acuteness, this wretched and unremitting nicety of the ear, which delivered me, by slow degrees, into the power of the clock.\n\nIt stood upon the landing of the western stair, in a recess so narrow that one was obliged to turn the shoulder in passing it. It was tall, and black, and very old. There was no ornament upon the case, and no maker's name upon the dial; and the glass before the dial had taken, with the years, a certain greenish and submarine tint, through which the hands appeared not so much to move as to drift. My uncle had willed me the house, and with the house the clock, and with the clock a single injunction, set down in his own cramped and trembling character—that it should never, upon any pretext, be suffered to stop.\n\nI laughed at this. God help me, I laughed! I was then in full health, and in excellent spirits, and I had not yet passed a night beneath that roof.\n\nFor the first week I heard nothing. For the second I heard, now and again, and chiefly in the hour before the dawn, a slight irregularity in the beat—a hesitation—a something withheld. I would lie upon my bed, in the utter blackness, and count. One—two—three—four; and then, where the fifth should have fallen, there came instead a pause, so brief that a duller ear had never marked it, and so deliberate, so horribly deliberate, that I could not persuade myself it was the work of wheels and springs alone. It was the pause of a man who listens. It was the pause of one who has heard, in the dark, the breathing of another, and who holds his own breath that he may be the more certain.\n\nWhy did I not quit the house? You will ask this; I have asked it of myself, and a thousand times. There is, I think, in the constitution of every mind some obscure and perverse principle, by which we are drawn, not from the thing we dread, but toward it; and drawn the more surely in proportion as we dread it the more. I did not wish to go. I wished to hear. Night after night I lay, and counted, and awaited the pause; and night after night the pause grew longer.\n\nBy the close of November it had become insupportable. I ate little. I slept not at all. I had conceived the idea—I know not how it first entered my brain—that the clock did not measure the hours of the house, but the hours of its master; and that my uncle, in charging me to keep it wound, had bequeathed to me neither a duty nor a caprice, but simply and exactly the remainder of a sum. And how much remained? This was the thought which consumed me. How much remained?\n\nUpon the last night I arose, and took a candle, and went out upon the landing. The air was very cold. The flame stood upright, and did not waver. I set the candle upon the floor; I opened, with infinite gentleness, the long black door of the case; and I beheld—what? The weights hung motionless. The pendulum hung motionless. Upon the wheels, and upon the chain, and upon the floor of the case, there lay the grey, the soft, the undisturbed and unmistakable dust of many years. The thing had not gone in my lifetime. It had not gone, it may be, in my uncle's.\n\nAnd yet, as I knelt there—as I knelt, with my cheek against the cold wood, and the blood roaring in my temples—I heard it. I heard it still. One—two—three—four. It was not in the case. It had never been in the case. It was nearer, far nearer, than the case; and even as I pressed both my hands upon my breast, to stifle it, there came once more, and for the last time but one, the pause.\n",
+   "rewrite": "# Moving the town archive\n\nI moved the town archive last winter. It took 14 weeks and cost $8,200. The old building had a leak in the roof, and the council decided in October that the records could not stay there.\n\nWe packed 612 boxes. Each box got a number and a short list of what was inside. I checked the lists twice, because a box that is lost in a move is usually lost for good. My colleague Dana Whitlock ran the scanner in the evenings and kept a log in `boxes.csv`.\n\nThe hardest part was the basement. The lights did not work. The shelves were wet, and some of the older ledgers had started to grow mould. We carried them up one at a time and dried them on tables near the heater. Nine ledgers could not be saved.\n\n## What we learned\n\n- Start with the wettest room.\n- Label every box on two sides.\n- Do not trust the old floor plan.\n\nOn the last day I found a small door behind a cabinet. It was not on the plan. There was an empty room behind it, with one chair and a calendar from 1931. I do not know who used it. I closed the door again and wrote a note for the council.\n\nThe new building is dry and warm. Visitors can book a desk online, and most requests are now answered in 2 days instead of 3 weeks.\n",
+   "changes": [
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "I have never been a credulous man.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "I say this at the outset—I say it calmly, and with my hand steady upon the page—because what I am about to relate will incline you to think otherwise; and it is of the first importance, to me at least, that you should not think otherwise.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "My senses were, and are, entirely sound.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "If anything they were, in that dismal autumn, too acute; and it was precisely this acuteness, this wretched and unremitting nicety of the ear, which delivered me, by slow degrees, into the power of the clock.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "It stood upon the landing of the western stair, in a recess so narrow that one was obliged to turn the shoulder in passing it.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "It was tall, and black, and very old.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "There was no ornament upon the case, and no maker's name upon the dial; and the glass before the dial had taken, with the years, a certain greenish and submarine tint, through which the hands appeared not so much to move as to drift.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "My uncle had willed me the house, and with the house the clock, and with the clock a single injunction, set down in his own cramped and trembling character—that it should never, upon any pretext, be suffered to stop.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "God help me, I laughed!",
+     "rewrite": ""
+    },
+    {
+     "kind": "negation",
+     "detail": "lost: not",
+     "source": "I was then in full health, and in excellent spirits, and I had not yet passed a night beneath that roof.",
+     "rewrite": "I moved the town archive last winter."
+    },
+    {
+     "kind": "number",
+     "detail": "new: 14, 8200",
+     "source": "For the first week I heard nothing.",
+     "rewrite": "It took 14 weeks and cost $8,200."
+    },
+    {
+     "kind": "negation",
+     "detail": "lost: nothing",
+     "source": "For the first week I heard nothing.",
+     "rewrite": "It took 14 weeks and cost $8,200."
+    },
+    {
+     "kind": "name",
+     "detail": "new: October",
+     "source": "For the second I heard, now and again, and chiefly in the hour before the dawn, a slight irregularity in the beat—a hesitation—a something withheld.",
+     "rewrite": "The old building had a leak in the roof, and the council decided in October that the records could not stay there."
+    },
+    {
+     "kind": "negation",
+     "detail": "new: not",
+     "source": "For the second I heard, now and again, and chiefly in the hour before the dawn, a slight irregularity in the beat—a hesitation—a something withheld.",
+     "rewrite": "The old building had a leak in the roof, and the council decided in October that the records could not stay there."
+    },
+    {
+     "kind": "number",
+     "detail": "new: 612",
+     "source": "I would lie upon my bed, in the utter blackness, and count.",
+     "rewrite": "We packed 612 boxes."
+    },
+    {
+     "kind": "negation",
+     "detail": "lost: never, not",
+     "source": "One—two—three—four; and then, where the fifth should have fallen, there came instead a pause, so brief that a duller ear had never marked it, and so deliberate, so horribly deliberate, that I could not persuade myself it was the work of wheels and springs alone.",
+     "rewrite": "Each box got a number and a short list of what was inside."
+    },
+    {
+     "kind": "scope",
+     "detail": "new: each",
+     "source": "One—two—three—four; and then, where the fifth should have fallen, there came instead a pause, so brief that a duller ear had never marked it, and so deliberate, so horribly deliberate, that I could not persuade myself it was the work of wheels and springs alone.",
+     "rewrite": "Each box got a number and a short list of what was inside."
+    },
+    {
+     "kind": "scope",
+     "detail": "new: usually",
+     "source": "It was the pause of a man who listens.",
+     "rewrite": "I checked the lists twice, because a box that is lost in a move is usually lost for good."
+    },
+    {
+     "kind": "name",
+     "detail": "new: Dana, Whitlock",
+     "source": "It was the pause of one who has heard, in the dark, the breathing of another, and who holds his own breath that he may be the more certain.",
+     "rewrite": "My colleague Dana Whitlock ran the scanner in the evenings and kept a log in `boxes.csv`."
+    },
+    {
+     "kind": "certainty",
+     "detail": "lost: may",
+     "source": "It was the pause of one who has heard, in the dark, the breathing of another, and who holds his own breath that he may be the more certain.",
+     "rewrite": "My colleague Dana Whitlock ran the scanner in the evenings and kept a log in `boxes.csv`."
+    },
+    {
+     "kind": "negation",
+     "detail": "lost: not",
+     "source": "Why did I not quit the house?",
+     "rewrite": "The hardest part was the basement."
+    },
+    {
+     "kind": "negation",
+     "detail": "new: not",
+     "source": "You will ask this; I have asked it of myself, and a thousand times.",
+     "rewrite": "The lights did not work."
+    },
+    {
+     "kind": "negation",
+     "detail": "lost: not",
+     "source": "There is, I think, in the constitution of every mind some obscure and perverse principle, by which we are drawn, not from the thing we dread, but toward it; and drawn the more surely in proportion as we dread it the more.",
+     "rewrite": "The shelves were wet, and some of the older ledgers had started to grow mould."
+    },
+    {
+     "kind": "scope",
+     "detail": "lost: every",
+     "source": "There is, I think, in the constitution of every mind some obscure and perverse principle, by which we are drawn, not from the thing we dread, but toward it; and drawn the more surely in proportion as we dread it the more.",
+     "rewrite": "The shelves were wet, and some of the older ledgers had started to grow mould."
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "Night after night I lay, and counted, and awaited the pause; and night after night the pause grew longer.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "By the close of November it had become insupportable.",
+     "rewrite": ""
+    },
+    {
+     "kind": "scope",
+     "detail": "lost: all",
+     "source": "I slept not at all.",
+     "rewrite": "Nine ledgers could not be saved."
+    },
+    {
+     "kind": "negation",
+     "detail": "lost: neither, nor, not",
+     "source": "I had conceived the idea—I know not how it first entered my brain—that the clock did not measure the hours of the house, but the hours of its master; and that my uncle, in charging me to keep it wound, had bequeathed to me neither a duty nor a caprice, but simply and exactly the remainder of a sum.",
+     "rewrite": "Start with the wettest room."
+    },
+    {
+     "kind": "scope",
+     "detail": "new: every",
+     "source": "And how much remained?",
+     "rewrite": "Label every box on two sides."
+    },
+    {
+     "kind": "negation",
+     "detail": "new: not",
+     "source": "This was the thought which consumed me.",
+     "rewrite": "Do not trust the old floor plan."
+    },
+    {
+     "kind": "negation",
+     "detail": "new: not",
+     "source": "How much remained? Upon the last night I arose, and took a candle, and went out upon the landing.",
+     "rewrite": "On the last day I found a small door behind a cabinet. It was not on the plan."
+    },
+    {
+     "kind": "number",
+     "detail": "new: 1931",
+     "source": "The air was very cold.",
+     "rewrite": "There was an empty room behind it, with one chair and a calendar from 1931."
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "The weights hung motionless.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "The pendulum hung motionless.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "Upon the wheels, and upon the chain, and upon the floor of the case, there lay the grey, the soft, the undisturbed and unmistakable dust of many years.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "The thing had not gone in my lifetime.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "And yet, as I knelt there—as I knelt, with my cheek against the cold wood, and the blood roaring in my temples—I heard it.",
+     "rewrite": ""
+    },
+    {
+     "kind": "dropped",
+     "detail": "",
+     "source": "One—two—three—four.",
+     "rewrite": ""
+    },
+    {
+     "kind": "negation",
+     "detail": "lost: never",
+     "source": "It had never been in the case.",
+     "rewrite": "The new building is dry and warm."
+    },
+    {
+     "kind": "number",
+     "detail": "new: 2, 3",
+     "source": "It was nearer, far nearer, than the case; and even as I pressed both my hands upon my breast, to stifle it, there came once more, and for the last time but one, the pause.",
+     "rewrite": "Visitors can book a desk online, and most requests are now answered in 2 days instead of 3 weeks."
+    },
+    {
+     "kind": "scope",
+     "detail": "new: most",
+     "source": "It was nearer, far nearer, than the case; and even as I pressed both my hands upon my breast, to stifle it, there came once more, and for the last time but one, the pause.",
+     "rewrite": "Visitors can book a desk online, and most requests are now answered in 2 days instead of 3 weeks."
+    }
+   ]
+  },
+  {
+   "source": "Le chat a vu 12 rats.",
+   "rewrite": "Le chat a vu 13 rats.",
+   "changes": [
+    {
+     "kind": "number",
+     "detail": "lost: 12; new: 13",
+     "source": "Le chat a vu 12 rats.",
+     "rewrite": "Le chat a vu 13 rats."
+    }
+   ]
+  },
+  {
+   "source": "The river was wide and I had seen it.\\\nNobody spoke of the bridge.",
+   "rewrite": "The river was wide and I'd seen it. Anna spoke of the bridge.",
+   "changes": [
+    {
+     "kind": "negation",
+     "detail": "lost: nobody",
+     "source": "Nobody spoke of the bridge.",
+     "rewrite": "Anna spoke of the bridge."
+    }
+   ]
+  },
+  {
+   "source": "",
+   "rewrite": "New text about the river.",
+   "changes": [
+    {
+     "kind": "added",
+     "detail": "",
+     "source": "",
+     "rewrite": "New text about the river."
+    }
+   ]
+  }
+ ],
+ "text": "# The Clock at Marrow House\n\nI have never been a credulous man. I say this at the outset—I say it calmly, and with my hand steady upon the page—because what I am about to relate will incline you to think otherwise; and it is of the first importance, to me at least, that you should not think otherwise. My senses were, and are, entirely sound. If anything they were, in that dismal autumn, too acute; and it was precisely this acuteness, this wretched and unremitting nicety of the ear, which delivered me, by slow degrees, into the power of the clock.\n\nIt stood upon the landing of the western stair, in a recess so narrow that one was obliged to turn the shoulder in passing it. It was tall, and black, and very old. There was no ornament upon the case, and no maker's name upon the dial; and the glass before the dial had taken, with the years, a certain greenish and submarine tint, through which the hands appeared not so much to move as to drift. My uncle had willed me the house, and with the house the clock, and with the clock a single injunction, set down in his own cramped and trembling character—that it should never, upon any pretext, be suffered to stop.\n\nI laughed at this. God help me, I laughed! I was then in full health, and in excellent spirits, and I had not yet passed a night beneath that roof.\n\nFor the first week I heard nothing. For the second I heard, now and again, and chiefly in the hour before the dawn, a slight irregularity in the beat—a hesitation—a something withheld. I would lie upon my bed, in the utter blackness, and count. One—two—three—four; and then, where the fifth should have fallen, there came instead a pause, so brief that a duller ear had never marked it, and so deliberate, so horribly deliberate, that I could not persuade myself it was the work of wheels and springs alone. It was the pause of a man who listens. It was the pause of one who has heard, in the dark, the breathing of another, and who holds his own breath that he may be the more certain.\n\nWhy did I not quit the house? You will ask this; I have asked it of myself, and a thousand times. There is, I think, in the constitution of every mind some obscure and perverse principle, by which we are drawn, not from the thing we dread, but toward it; and drawn the more surely in proportion as we dread it the more. I did not wish to go. I wished to hear. Night after night I lay, and counted, and awaited the pause; and night after night the pause grew longer.\n\nBy the close of November it had become insupportable. I ate little. I slept not at all. I had conceived the idea—I know not how it first entered my brain—that the clock did not measure the hours of the house, but the hours of its master; and that my uncle, in charging me to keep it wound, had bequeathed to me neither a duty nor a caprice, but simply and exactly the remainder of a sum. And how much remained? This was the thought which consumed me. How much remained?\n\nUpon the last night I arose, and took a candle, and went out upon the landing. The air was very cold. The flame stood upright, and did not waver. I set the candle upon the floor; I opened, with infinite gentleness, the long black door of the case; and I beheld—what? The weights hung motionless. The pendulum hung motionless. Upon the wheels, and upon the chain, and upon the floor of the case, there lay the grey, the soft, the undisturbed and unmistakable dust of many years. The thing had not gone in my lifetime. It had not gone, it may be, in my uncle's.\n\nAnd yet, as I knelt there—as I knelt, with my cheek against the cold wood, and the blood roaring in my temples—I heard it. I heard it still. One—two—three—four. It was not in the case. It had never been in the case. It was nearer, far nearer, than the case; and even as I pressed both my hands upon my breast, to stifle it, there came once more, and for the last time but one, the pause.\n",
+ "terms": [
+  "archive",
+  "of the",
+  "team",
+  "ink"
+ ],
+ "uses": [
+  {
+   "start": 64,
+   "end": 302,
+   "sentence": "I say this at the outset—I say it calmly, and with my hand steady upon the page—because what I am about to relate will incline you to think otherwise; and it is of the first importance, to me at least, that you should not think otherwise.",
+   "terms": [
+    "of the"
+   ]
+  },
+  {
+   "start": 344,
+   "end": 552,
+   "sentence": "If anything they were, in that dismal autumn, too acute; and it was precisely this acuteness, this wretched and unremitting nicety of the ear, which delivered me, by slow degrees, into the power of the clock.",
+   "terms": [
+    "of the"
+   ]
+  },
+  {
+   "start": 554,
+   "end": 680,
+   "sentence": "It stood upon the landing of the western stair, in a recess so narrow that one was obliged to turn the shoulder in passing it.",
+   "terms": [
+    "of the"
+   ]
+  },
+  {
+   "start": 2563,
+   "end": 2862,
+   "sentence": "I had conceived the idea—I know not how it first entered my brain—that the clock did not measure the hours of the house, but the hours of its master; and that my uncle, in charging me to keep it wound, had bequeathed to me neither a duty nor a caprice, but simply and exactly the remainder of a sum.",
+   "terms": [
+    "of the"
+   ]
+  },
+  {
+   "start": 3092,
+   "end": 3212,
+   "sentence": "I set the candle upon the floor; I opened, with infinite gentleness, the long black door of the case; and I beheld—what?",
+   "terms": [
+    "of the"
+   ]
+  },
+  {
+   "start": 3272,
+   "end": 3423,
+   "sentence": "Upon the wheels, and upon the chain, and upon the floor of the case, there lay the grey, the soft, the undisturbed and unmistakable dust of many years.",
+   "terms": [
+    "of the"
+   ]
+  }
+ ],
+ "corrected": {
+  "1": "I say this at the outset—I say it calmly, and with my hand steady upon the page—because what I am about to relate will incline you to thdye otherwise; and it is in the first importance, to me at least, that you should not thdye otherwise.",
+  "2": "If anything they were, in that dismal autumn, too acute; and it was precisely this acuteness, this wretched and unremitting nicety in the ear, which delivered me, by slow degrees, into the power in the clock.",
+  "3": "It stood upon the landing in the western stair, in a recess so narrow that one was obliged to turn the shoulder in passing it.",
+  "4": "I had conceived the idea—I know not how it first entered my brain—that the clock did not measure the hours in the house, but the hours of its master; and that my uncle, in charging me to keep it wound, had bequeathed to me neither a duty nor a caprice, but simply and exactly the remainder of a sum.",
+  "5": "I set the candle upon the floor; I opened, with infinite gentleness, the long black door in the case; and I beheld—what?",
+  "6": "Upon the wheels, and upon the chain, and upon the floor in the case, there lay the grey, the soft, the undisturbed and unmistakable dust of many years."
+ },
+ "replaced": [
+  "# The Clock at Marrow House\n\nI have never been a credulous man. I say this at the outset—I say it calmly, and with my hand steady upon the page—because what I am about to relate will incline you to thdye otherwise; and it is in the first importance, to me at least, that you should not thdye otherwise. My senses were, and are, entirely sound. If anything they were, in that dismal autumn, too acute; and it was precisely this acuteness, this wretched and unremitting nicety in the ear, which delivered me, by slow degrees, into the power in the clock.\n\nIt stood upon the landing in the western stair, in a recess so narrow that one was obliged to turn the shoulder in passing it. It was tall, and black, and very old. There was no ornament upon the case, and no maker's name upon the dial; and the glass before the dial had taken, with the years, a certain greenish and submarine tint, through which the hands appeared not so much to move as to drift. My uncle had willed me the house, and with the house the clock, and with the clock a single injunction, set down in his own cramped and trembling character—that it should never, upon any pretext, be suffered to stop.\n\nI laughed at this. God help me, I laughed! I was then in full health, and in excellent spirits, and I had not yet passed a night beneath that roof.\n\nFor the first week I heard nothing. For the second I heard, now and again, and chiefly in the hour before the dawn, a slight irregularity in the beat—a hesitation—a something withheld. I would lie upon my bed, in the utter blackness, and count. One—two—three—four; and then, where the fifth should have fallen, there came instead a pause, so brief that a duller ear had never marked it, and so deliberate, so horribly deliberate, that I could not persuade myself it was the work of wheels and springs alone. It was the pause of a man who listens. It was the pause of one who has heard, in the dark, the breathing of another, and who holds his own breath that he may be the more certain.\n\nWhy did I not quit the house? You will ask this; I have asked it of myself, and a thousand times. There is, I think, in the constitution of every mind some obscure and perverse principle, by which we are drawn, not from the thing we dread, but toward it; and drawn the more surely in proportion as we dread it the more. I did not wish to go. I wished to hear. Night after night I lay, and counted, and awaited the pause; and night after night the pause grew longer.\n\nBy the close of November it had become insupportable. I ate little. I slept not at all. I had conceived the idea—I know not how it first entered my brain—that the clock did not measure the hours in the house, but the hours of its master; and that my uncle, in charging me to keep it wound, had bequeathed to me neither a duty nor a caprice, but simply and exactly the remainder of a sum. And how much remained? This was the thought which consumed me. How much remained?\n\nUpon the last night I arose, and took a candle, and went out upon the landing. The air was very cold. The flame stood upright, and did not waver. I set the candle upon the floor; I opened, with infinite gentleness, the long black door in the case; and I beheld—what? The weights hung motionless. The pendulum hung motionless. Upon the wheels, and upon the chain, and upon the floor in the case, there lay the grey, the soft, the undisturbed and unmistakable dust of many years. The thing had not gone in my lifetime. It had not gone, it may be, in my uncle's.\n\nAnd yet, as I knelt there—as I knelt, with my cheek against the cold wood, and the blood roaring in my temples—I heard it. I heard it still. One—two—three—four. It was not in the case. It had never been in the case. It was nearer, far nearer, than the case; and even as I pressed both my hands upon my breast, to stifle it, there came once more, and for the last time but one, the pause.\n",
+  [
+   1,
+   2,
+   3,
+   4,
+   5,
+   6
+  ]
+ ],
+ "habits": [
+  {
+   "habit": "contractions",
+   "draft": 0.0,
+   "rewrite": 0.0,
+   "change": "kept"
+  },
+  {
+   "habit": "first_person",
+   "draft": 72.94,
+   "rewrite": 37.34,
+   "author": 10.0,
+   "change": "kept"
+  },
+  {
+   "habit": "questions",
+   "draft": 5.31,
+   "rewrite": 0.0,
+   "change": "kept"
+  },
+  {
+   "habit": "vocabulary_width",
+   "draft": 63.64,
+   "rewrite": 71.0,
+   "change": "kept"
+  },
+  {
+   "habit": "sentence_variety",
+   "draft": 0.9,
+   "rewrite": 0.49,
+   "change": "removed"
+  }
+ ],
+ "passages": [
+  [
+   29,
+   1169
+  ],
+  [
+   1171,
+   2006
+  ],
+  [
+   2008,
+   2944
+  ],
+  [
+   2946,
+   3895
+  ]
+ ]
+}

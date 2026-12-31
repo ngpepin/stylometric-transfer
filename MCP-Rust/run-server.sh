@@ -13,7 +13,7 @@ cd "${SCRIPT_DIR}"
 TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 BIN="${TARGET_DIR}/release/stylometric-mcp"
 HOST="${STYLO_MCP_HOST:-127.0.0.1}"
-# 8791 matches db-priv/stylo-mcp.sh; 8765 is the fingerprint_api.py default.
+# 8791 is also the port of install-service.sh; 8765 is the fingerprint_api.py default.
 PORT="${STYLO_MCP_PORT:-8791}"
 CONFIG="${STYLO_MCP_CONFIG:-}"
 READY_TIMEOUT="${STYLO_MCP_READY_TIMEOUT:-20}"
@@ -32,8 +32,8 @@ Start the installed Rust MCP server, verify health,
 then shut it down (unless --keep-running).
 
 Options:
-  -c, --config PATH       LLM config file (default: ./config.llm.json, then
-                          ../config.llm.json, then the embedded config)
+  -c, --config PATH       LLM config file (default: config.llm.private.json here,
+                          then in the parent folder, then the embedded config)
       --host ADDR         bind address (default: ${HOST})
   -p, --port N            bind port (default: ${PORT}; 8765 is used by
                           fingerprint_api.py)
@@ -86,21 +86,27 @@ rpc() {
 
 rpc_method() {
   local method="$1"
-  local params="${2:-{}}"
+  # A default of `{}` inside ${2:-...} would end at its first closing brace.
+  local params="${2:-}"
+  [ -n "${params}" ] || params='{}'
   rpc "$(jq -nc --arg m "${method}" --argjson p "${params}" \
     '{jsonrpc:"2.0", id:1, method:$m, params:$p}')"
 }
 
 resolve_config() {
   if [ -n "${CONFIG}" ]; then
-    [ -f "${CONFIG}" ] || die "config not found: ${CONFIG}"
+    [ -f "${CONFIG}" ] || [ -f "${CONFIG%.json}.private.json" ] || die "config not found: ${CONFIG}"
     return 0
   fi
-  if [ -f "${SCRIPT_DIR}/config.llm.json" ]; then
-    CONFIG="${SCRIPT_DIR}/config.llm.json"
-  elif [ -f "$(cd "${SCRIPT_DIR}/.." && pwd)/config.llm.json" ]; then
-    CONFIG="$(cd "${SCRIPT_DIR}/.." && pwd)/config.llm.json"
-  fi
+  # The tracked config.llm.json is a template, so a folder counts only once its
+  # config.llm.private.json exists or the template itself was filled in.
+  local dir
+  for dir in "${SCRIPT_DIR}" "$(cd "${SCRIPT_DIR}/.." && pwd)"; do
+    if [ -f "${dir}/config.llm.private.json" ] || { [ -f "${dir}/config.llm.json" ] && ! grep -q 'YOUR_[A-Z]*_HERE' "${dir}/config.llm.json"; }; then
+      CONFIG="${dir}/config.llm.json"
+      return 0
+    fi
+  done
 }
 
 probe() {
@@ -135,7 +141,7 @@ resolve_config
 if [ -n "${CONFIG}" ]; then
   log "Config: ${CONFIG}"
 else
-  log "Warning: no config.llm.json found; the embedded config has a blank api_key."
+  log "No config.llm.private.json found; using the settings built into the binary."
 fi
 
 if probe; then
@@ -179,7 +185,7 @@ echo "${PING}" | jq -e 'has("result") and (has("error") | not)' >/dev/null \
 log "  ping            ok"
 
 TOOLS="$(rpc_method tools/list)"
-for expected in fingerprint apply rate similarity get_fingerprint parse_humanizer_guidelines; do
+for expected in fingerprint apply get_roster rate similarity get_fingerprint parse_humanizer_guidelines; do
   echo "${TOOLS}" | jq -e --arg n "${expected}" '.result.tools | any(.name == $n)' >/dev/null \
     || die "tools/list: missing tool ${expected}"
 done

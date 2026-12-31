@@ -43,6 +43,7 @@ Paragraph rhythms.
 Punctuation densities.
 Preferred phrases.
 Words the author rarely uses.
+Everyday words the author uses more, or less, than other writers do.
 
 The result is a kind of linguistic passport for a writing voice.
 
@@ -68,11 +69,11 @@ At the same time, it adds the most important rule:
 
 > **Preserve the meaning. Do not change facts, claims, or examples.**
 
-The model rewrites the text under these constraints. The system then measures the result again, checking whether the output matches the fingerprint. If not, it sends the model a brief audit and asks for another attempt.
+The model rewrites the text under these constraints. The system then measures the result again, checking whether the output matches the fingerprint. The pass mark is not arbitrary: it is set for each author, by comparing passages of their own writing with passages by others. If the result falls short, the system sends the model a brief audit and asks for another attempt.
 
 It is a feedback loop between statistics and generation.
 
-In effect, the AI is graded on style.
+In effect, the AI is graded on style. A separate check compares each sentence with the original and lists those where a number, a name, a "not" or a "perhaps" seems to have changed. It misses some changes and flags some harmless ones, so whether the meaning survived is still for a human reader to judge.
 
 ---
 
@@ -113,8 +114,8 @@ When a fine-tuned model imitates someone, it is difficult to prove what it is do
 Stylometric transfer allows the system to show:
 
 - Which constraints were applied
-- Which were violated
-- Which had to be relaxed to preserve meaning
+- Which measurements still differ from the author's
+- Which conflicts the model reports having settled in favour of meaning
 
 Every rewrite comes with a report card.
 
@@ -173,7 +174,7 @@ Style becomes something to experiment with.
 
 Perhaps most importantly, explicit fingerprints make boundaries visible.
 
-The system can refuse to imitate living authors. It can mark fingerprints as personal-only. It can report deviations instead of drifting silently.
+A fingerprint can say in plain words that it is personal, or that it must not be used to imitate a living author. It can report deviations instead of drifting silently.
 
 In an era when AI-generated text is increasingly hard to distinguish from human writing, transparency becomes a feature, not a luxury.
 
@@ -191,8 +192,8 @@ One that:
 
 - measures rhythm as a poet might
 - tracks punctuation as a copyeditor would
-- respects meaning as a fact-checker does
-- and explains every change it makes
+- is told to leave the meaning alone
+- and reports where style and meaning pulled in different directions
 
 Instead of hiding style inside black-box parameters, it brings style into the open, where writers, editors and readers can see it, argue with it and shape it.
 

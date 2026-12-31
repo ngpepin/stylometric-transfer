@@ -22,7 +22,14 @@
     "humanizer_mandatory": {
       "type": "object",
       "properties": {
-        "avoid_em_dashes": { "type": "boolean" },
+        "respect_author_habits": {
+          "type": "boolean",
+          "description": "Let the author's measured habits override general writing rules, the em-dash ban included. Default true."
+        },
+        "avoid_em_dashes": {
+          "type": "boolean",
+          "description": "Replace em dashes, unless respect_author_habits applies and the author's rate reaches humanizer_conflicts.em_dash_keep_rate."
+        },
         "emoji_policy": { "type": "string", "enum": ["remove", "replace", "none"] },
         "normalize_double_quotes": { "type": "boolean" },
         "normalize_single_quotes": { "type": "boolean" },
@@ -394,6 +401,10 @@
           "type": "boolean",
           "description": "Enable threshold-based style retry loop in apply mode."
         },
+        "use_calibrated_threshold": {
+          "type": "boolean",
+          "description": "Use the threshold measured for the author when the fingerprint has a style_profile. Default true."
+        },
         "threshold": {
           "type": "number",
           "minimum": 0,
@@ -410,6 +421,37 @@
           "minimum": 0,
           "description": "Retry budget for the forced-person voice loop. If omitted, falls back to style_retry.max_retries."
         }
+      },
+      "additionalProperties": false
+    },
+    "rewrite_checks": {
+      "type": "object",
+      "description": "Checks of every rewrite against its source, made without a language model. They report; they never reject a rewrite.",
+      "properties": {
+        "meaning": { "type": "boolean", "description": "Report sentences where a number, name, negation, certainty or scope differs, and sentences dropped or added. When a chunk has several attempts, the one with the fewest reports is kept." },
+        "banned_words": { "type": "boolean", "description": "Search the result for lexicon.avoid_words and lexicon.avoid_phrases, and report what is found." },
+        "repair_banned_words": { "type": "boolean", "description": "Send the sentences with banned words back to the model once per chunk. A correction is used only if it passes the checks." },
+        "removed_habits": { "type": "boolean", "description": "Report contractions, first person, questions, vocabulary width and sentence variety that the rewrite clearly took out." }
+      },
+      "additionalProperties": false
+    },
+    "count_goals": {
+      "type": "object",
+      "description": "Tell the model in whole numbers how many commas, semicolons, short sentences and so on the passage should have. Needs an author profile.",
+      "properties": {
+        "enabled": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "keep_fitting": {
+      "type": "object",
+      "description": "Leave passages that clearly read like the author already as they are. Needs an author profile; not used with a forced narrative person.",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "min_words": { "type": "integer", "minimum": 100, "description": "Shortest passage of whole paragraphs that is judged." },
+        "min_corpus_segments": { "type": "integer", "minimum": 2, "description": "Fewest 500-word segments that the author profile must rest on." },
+        "min_probability": { "type": "number", "minimum": 0.5, "maximum": 0.99, "description": "The lower end of the 90% interval of the match probability must reach this value." },
+        "max_spreads_away": { "type": "number", "exclusiveMinimum": 0, "description": "No scored value may be further from the author's average, measured in spreads." }
       },
       "additionalProperties": false
     },

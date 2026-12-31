@@ -12,13 +12,21 @@ Unlike model fine-tuning or opaque embedding-based approaches, the fingerprint i
 
 ## Choose an implementation
 
-| | Python implementation (repository root) | Rust implementation (`MCP-Rust/`) |
+The project comes in two versions. They share the fingerprint format, so a fingerprint made with one works with the other.
+
+- **Python tools** (this folder): command-line programs and a local web API. Start at [Installation](#installation).
+- **Rust MCP server** ([`MCP-Rust/`](MCP-Rust/README.md)): one executable for AI agents, which also works from the command line. Start at the [Rust README](MCP-Rust/README.md), or follow the [step-by-step walkthrough](MCP-Rust/WALKTHROUGH.md).
+
+**New here?** The [starter example](examples/quickstart/README.md) takes you through a first run of either version with a ready-made fingerprint and a short draft.
+
+| | Python implementation (repository root) | Rust implementation ([`MCP-Rust/`](MCP-Rust/README.md)) |
 | --- | --- | --- |
 | Primary use | Corpus analysis, research, document processing and configurable workflows | Agent integration, portable deployment and fast local processing |
 | Interfaces | Python CLI, local REST API, GUI harness and HTML visualization | Standalone CLI and Model Context Protocol (MCP) server over stdio or local HTTP |
 | Configuration | External JSON configuration, prompts and linguistic resources | Embedded style resources; optional external LLM connection configuration |
 | Runtime | Python and its dependencies | Compiled Rust executable; no Python runtime dependency |
 | Feature coverage | Established reference implementation | Core pipeline implemented; some Python-specific heuristics and workflows remain outstanding |
+| Model roster | Optional chunk rotation via `--roster [N]` | Operator-configured providers; optional per-request activation, ordering and seed |
 | Architecture | [Python architecture](ARCHITECTURE.md) | [Rust architecture](MCP-Rust/ARCHITECTURE.md) |
 
 Both implementations follow the same conceptual workflow: measure a corpus, synthesize a JSON fingerprint, apply the fingerprint to new text, and score the resulting style compliance. Exact feature and output parity is not assumed.
@@ -36,7 +44,7 @@ For installation, configuration and usage, continue with the Python reference se
 
 ### Rust MCP: start here for agent integration
 
-[`MCP-Rust/`](MCP-Rust/) contains `stylometric-mcp`, an independently runnable Rust implementation intended for MCP clients such as Hermes and OpenClaw. Its six MCP tools are `fingerprint`, `apply`, `rate`, `similarity`, `get_fingerprint` and `parse_humanizer_guidelines`. It also provides direct fingerprinting, rewriting and schema-validation commands.
+[`MCP-Rust/`](MCP-Rust/) contains `stylometric-mcp`, an independently runnable Rust implementation intended for MCP clients such as Hermes and OpenClaw. Its eight MCP tools are `fingerprint`, `refresh_profile`, `apply`, `rate`, `similarity`, `get_fingerprint`, `parse_humanizer_guidelines` and `get_roster`. Clients can discover allowed models and enable, disable, reorder or seed model rotation per rewrite request without restarting the server. It also provides direct fingerprinting, rewriting and schema-validation commands.
 
 From the repository root, build and inspect the server:
 
@@ -45,9 +53,11 @@ cargo build --manifest-path MCP-Rust/Cargo.toml --release
 ./MCP-Rust/target/release/stylometric-mcp tools
 ```
 
-Alternatively, run `MCP-Rust/install-update.sh` to build or update the executable without starting a server. Use `MCP-Rust/run-server.sh` for a separate HTTP health check, or add `--keep-running` to leave that server running.
+Alternatively, run `MCP-Rust/install-update.sh` to build or update the executable without starting a server. Use `MCP-Rust/run-server.sh` for a separate HTTP health check, or add `--keep-running` to leave that server running. `stylometric-transfer.sh` starts the built executable from any folder and passes its arguments on.
 
-An OpenAI-compatible LLM endpoint is required for normal fingerprint synthesis and rewriting; deterministic rating and similarity do not require inference. The Rust executable embeds prompts, tunables, spelling rules and lexical resources rather than depending on the Python source tree at runtime.
+On Linux, `MCP-Rust/install-service.sh` makes the server available to Claude Code, Hermes and other MCP clients at one local address. It starts for the first request and ends after 30 idle minutes, so it uses no memory at rest. It can also [load a local model on demand](MCP-Rust/README.md#loading-a-local-model-on-demand), after checking that the GPU has enough free memory. See [One service for all clients](MCP-Rust/README.md#one-service-for-all-clients-linux-systemd).
+
+An OpenAI-compatible LLM endpoint or a [Claude plan](#using-your-claude-plan-instead-of-an-api-key) is required for normal fingerprint synthesis and rewriting; deterministic rating and similarity do not require inference. The Rust executable embeds prompts, tunables, spelling rules and lexical resources rather than depending on the Python source tree at runtime. It never embeds credentials: supply them in a [`config.llm.private.json`](#configuration) in the working directory, or with `--config`. Until the settings are filled in, the server still starts and tells the MCP client what is missing.
 
 #### MCP-backed shell wrappers
 
@@ -62,12 +72,15 @@ The apply wrapper uses the Rust `apply` tool and writes Markdown and a JSON devi
 
 The show wrapper retrieves the fingerprint through `get_fingerprint` using a temporary private store, then uses the existing Python HTML renderer. It supports the original dashboard arguments, including `--open`, and requires no LLM calls. Neither wrapper modifies the original fingerprint.
 
+For optional model rotation, use `./scripts/apply_fingerprint_MCP.sh -f fingerprint.json -i draft.md --roster 42`. The wrapper loads the [model roster](#model-roster) and explicitly enables rotation. Direct MCP clients instead discover available models via `get_roster` and send `roster_enabled`, `roster` and/or `roster_seed` to `apply`. Set `roster_enabled: false` alongside `roster_file` in the Rust server connection configuration for opt-in rotation. See the [Rust roster documentation](MCP-Rust/README.md#dynamic-roster-control-through-mcp).
+
 On the November 27, 2026 synthetic benchmark, the expanded Rust implementation achieved 3.17x faster cold CLI rating and 4.30x faster persistent MCP rating than Python compliance scoring, with identical scores on that fixture. These figures exclude LLM inference and do not establish universal performance or feature parity.
 
 ### Documentation map
 
 | Document | Scope |
 | --- | --- |
+| [Starter example](examples/quickstart/README.md) | First run with either version, using a sample fingerprint and draft |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Python architecture, pipeline, configuration and interfaces |
 | [MCP-Rust/README.md](MCP-Rust/README.md) | Rust build, CLI, MCP tools and configuration |
 | [MCP-Rust/ARCHITECTURE.md](MCP-Rust/ARCHITECTURE.md) | Rust internals and implementation differences |
@@ -100,14 +113,14 @@ For commercial use, contact the author to discuss potential participation and/or
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Usage](#usage)
-  - [1. Build a Style Fingerprint](#1-build-a-style-fingerprint)
-  - [2. Apply a Fingerprint](#2-apply-a-fingerprint)
+  - [1. Building a Style Fingerprint](#1-building-a-style-fingerprint)
+  - [2. Applying a Fingerprint](#2-applying-a-fingerprint)
   - [3. Local HTTP API](#3-local-http-api)
   - [4. API GUI Harness](#4-api-gui-harness)
 - [Output Files](#output-files)
 - [Testing](#testing)
 - [Style Model Schema](#style-model-schema)
-- [Ethics & Intended Use](#ethics--intended-use)
+- [Ethics and Intended Use](#ethics-and-intended-use)
 - [Roadmap](#roadmap)
 - [References](#references)
 
@@ -190,14 +203,21 @@ The detailed features, installation, configuration, usage and testing sections t
   - Syntax texture (subordinate/parenthetical/appositive rates)
   - Discourse marker positions (start vs mid-sentence)
   - Repetition signals (bigram/trigram repeat rates)
+- Records how the author varies from passage to passage and which common words they use more or less than other writers, and calibrates the style score on the author's own text
 - Produces a **comprehensive JSON style profile**
 - Rewrites Markdown with:
-  - Meaning preservation
+  - Instructions to preserve meaning, including how certain, how often and how much each statement claims
+  - A check of every sentence against the draft that lists possible changes of meaning, such as a lost "not" or another number (it misses some; read the result before you use it)
+  - A search for banned words, which sends only the sentences concerned back for correction
+  - Whole-number goals ("9 semicolons now, 3 to 6 is normal") for what can be counted
+  - Passages that already clearly read like the author left as they are
+  - A report of what the rewrite took out of the draft, such as contractions or questions
   - Structural fidelity
   - Deviation reporting
   - Optional style-compliance retry with delta feedback
+  - Precedence of the author's measured habits over general writing rules
   - Deterministic normalization of verbose rewrite policies and noisy priority orders before use
-- Filters out blockquotes, reference sections, footnotes, citation markers, and boilerplate notices (copyright/terms/privacy) from style measurements and excerpts, preserving them verbatim during rewrite
+- Filters out blockquotes, reference sections, footnotes and citation markers from style measurements and excerpts, preserving them verbatim during rewrite. Copyright, terms and privacy notices are not filtered out: remove them from your corpus, and check them after a rewrite.
 - Strips embedded BASE64 images before sending prompts to the LLM and re-embeds them in output
 - Exposes a local HTTP API (`make`/`apply`/`rate`) backed by GUID-tracked fingerprint files
   - Includes a fingerprint-to-fingerprint `similarity` method for profile comparison diagnostics
@@ -253,59 +273,113 @@ HTTP text
 - Python 3.9+
 - `requests`
 - `python-docx` (optional, for `.docx` corpora)
+- `rich` (optional, for a formatted `--license` text)
 
 ```bash
 pip install requests python-docx
 ```
 
+`requirements.txt` lists these and PyInstaller. The build scripts `deploy/Linux/build.sh` and `deploy/Windows/build.bat` use it to turn `fingerprint_style.py` and `apply_fingerprint.py` into stand-alone programs in `dist/`. They replace an existing `dist/` and `build/` folder.
+
 ---
 
 ## Configuration
 
-Create `config.llm.json` in the project root (used by default):
+Your LLM settings go in **`config.llm.private.json`**, next to `config.llm.json`:
 
 ```json
 {
-  "api_key": "YOUR_OPENAI_KEY",
+  "api_key": "sk-...",
   "base_url": "https://api.openai.com/v1",
-  "model": "gpt-4.1-mini",
-  "max_tokens": 6000,
-  "max_prompt_tokens": 6000,
-  "temperature": 0.2,
-  "timeout_seconds": 300,
-  "max_retries": 6,
-  "backoff_base_seconds": 2.0,
-  "backoff_max_seconds": 20.0
+  "model": "gpt-4.1-mini"
 }
 ```
 
-Notes:
-- Default lookup for `config.llm.json`: current working directory first, then the directory containing the Python scripts
-- Optional `config.llm.roster.json` (same lookup path) defines ordered model entries used by `--roster` (one model per chunk, cycling through the roster). Entries may override `model`, `base_url`, `api_key`, `temperature`, token limits, retry/backoff fields, and `think`/`reasoning_effort`; omitted or blank values inherit from `config.llm.json`
+- `config.llm.json` is a tracked template that holds placeholders. Leave it as it is; there is nothing to rename or copy.
+- Whatever you put in the private file overrides the template, setting by setting. Settings you leave out keep the template's values, such as `max_tokens`, `temperature`, `timeout_seconds` and the retry limits.
+- Git ignores every `*.private.json`, so your key stays out of commits.
+- For a server that needs no key, such as Ollama or llama.cpp, set `"api_key": ""`.
+- Over HTTP, `reasoning_effort` is sent only when `think` is `true`.
+- To use a Claude plan without any key, see the next section.
+
+The same rule covers the model roster and any LLM settings file you pass with `-c`: `NAME.private.json` overrides the `NAME.json` beside it. It does not cover the other files, such as `config.tunables.json`.
+
+The tools check these settings before they start. If one that your provider needs is missing or still holds template text, the command-line tools stop with an error (exit code 2 in Python, 1 in Rust) and say what to fill in, and in which file. The HTTP API answers `/make` and `/apply` with status 503, and the Rust server tells the MCP client. Setting values are never shown.
+
+### Using your Claude plan instead of an API key
+
+If you have [Claude Code](https://code.claude.com/docs) installed and are signed in to it with your Claude account, both the Python tools and the Rust MCP server can send their requests through that sign-in. No API key or endpoint is needed; usage counts towards your plan's limits.
+
+1. Sign in once: run `claude` in a terminal and use `/login`.
+2. Put this in `config.llm.private.json`:
+
+```json
+{
+  "provider": "claude_code",
+  "model": "claude-opus-5-6",
+  "reasoning_effort": "medium",
+  "max_tokens": 32000,
+  "max_prompt_tokens": 80000,
+  "timeout_seconds": 800,
+  "max_retries": 3
+}
+```
+
+- `provider`: `claude_code`, or `openai_compatible` (the default when it is left out). Roster entries can set it too; an entry with its own `base_url` and no `provider` uses HTTP.
+- `reasoning_effort`: `low`, `medium`, `high`, `xhigh` or `max`; other values are rejected. Leave it out for the model's default. `"think": false` selects the lowest effort, because some Claude models always think.
+- `max_tokens` includes the model's thinking. An answer that reaches it is discarded and the text is split into smaller pieces.
+- `temperature` has no effect: Claude Code has no such setting. Reports record it as `null`.
+- `claude_command`: full path of the `claude` program. Only needed when it is neither on `PATH` nor in `~/.local/bin`.
+- `local_server`: how the Rust version loads a local model on demand; see the [Rust README](MCP-Rust/README.md#loading-a-local-model-on-demand). The Python version ignores it and needs a model server that is already running.
+- `ANTHROPIC_API_KEY` and similar variables are removed for these requests, because Claude Code would otherwise use them and bill an API account.
+- Requests run without tools, MCP servers, settings, memory or project files, so a document that mentions `@some/file` does not pull that file in.
+- When the plan's limit is reached, the run stops if nothing has been rewritten yet. Otherwise the remaining chunks keep their original text and are listed in the deviations report.
+- The sign-in is for your own use. Do not offer it to other people through the HTTP API or the HTTP MCP server.
+
+### Model roster
+
+`--roster` sends each chunk of a document to the next model in a list. Put your list in `config.llm.roster.private.json`; the tracked `config.llm.roster.json` shows the format. Your list replaces the template's list as a whole.
+
+```json
+{
+  "roster": [
+    {"model": "gpt-4.1"},
+    {"provider": "openai_compatible", "base_url": "http://localhost:11434/v1", "api_key": "", "model": "qwen3.5:9b"}
+  ]
+}
+```
+
+Entries may override `provider`, `model`, `base_url`, `api_key`, `temperature`, token limits, retry/backoff fields, and `think`/`reasoning_effort`. Whatever an entry leaves out comes from your LLM settings.
+
+### Notes
+
+- Lookup for `config.llm.json` and its private file: the current working directory if either is there, otherwise the directory containing the Python scripts. The roster files are found the same way.
 - `config.tunables.json` can override humanizer conflict thresholds (same search path as config.llm.json)
 - `fingerprint_api.py` uses the same config search behavior as the CLI tools and forwards settings to existing entry points (`fingerprint_style.py`, `apply_fingerprint.py`)
 - `max_prompt_tokens` controls chunking for large inputs (defaults to `max_tokens`; override per run with `--max-prompt-tokens`)
 - `max_retries`, `backoff_base_seconds`, and `backoff_max_seconds` control exponential backoff retries for transient LLM errors or timeouts
 - `base_url` should be the API root (no `/chat/completions`)
-- Any OpenAI-compatible endpoint can be used
+- Any OpenAI-compatible endpoint can be used, or your [Claude plan](#using-your-claude-plan-instead-of-an-api-key)
 - Lower temperature is recommended for consistency
 - Prompt templates are stored in `prompts.json` next to the Python scripts and are loaded at runtime (includes the `validate_phrases` template used for common-phrase validation)
-- Optional `lexicon_hints.json` (in repo root or next to the scripts) can provide preferred or avoided phrases for fingerprinting
-- Optional `config.avoid.txt` (in repo root or next to the scripts) lists words or phrases to always avoid; it is merged into the fingerprint lexicon and enforced during style application
-- Optional `config.common_words.txt` (in repo root or next to the scripts) defines the common‑word list used to derive `measurements.lexical_avoidance.rare_words` (words common in English but absent from the corpus). Format: `word <zipf_frequency>`; the frequency is optional but used to prioritize higher‑frequency words first.
-- Optional `config.entity_blacklist.txt` (in repo root or next to the scripts) lists entities (people, places, organizations) to suppress from common-phrase extraction to avoid proper‑name dominance
-- Genre handling: by default the tools auto-detect fiction vs non-fiction; override with `--fiction` or `--non-fiction`. In non-fiction, multi-word quotations are excluded from fingerprinting and preserved verbatim during rewriting.
+- Optional `lexicon_hints.json` (in the current folder, else next to the scripts) can provide preferred or avoided phrases for fingerprinting
+- Optional `config.avoid.txt` (in the current folder, else next to the scripts) lists words or phrases to always avoid; it is merged into the fingerprint lexicon and given to the model as a ban. The finished text is [searched for them](#checks-after-a-rewrite)
+- Optional `config.common_words.txt` (in the current folder, else next to the scripts) defines the common‑word list used to derive `measurements.lexical_avoidance.rare_words` (words common in English but absent from the corpus). Format: `word <zipf_frequency>`; the frequency is optional but used to prioritize higher‑frequency words first.
+- Optional `config.entity_blacklist.txt` (in the current folder, else next to the scripts) lists entities (people, places, organizations) to suppress from common-phrase extraction to avoid proper‑name dominance
+- Genre handling: by default the tools auto-detect fiction vs non-fiction; override with `--fiction` or `--non-fiction`. In non-fiction, multi-word quotations are excluded from fingerprinting and preserved verbatim during rewriting. In fiction, dialogue may be reworded, but the narrator and direct speech are kept unless `--1st-person`, `--2nd-person` or `--3rd-person` is given; style retries do not ask for different quotation-mark or first-, second- and third-person rates.
 - When fingerprinting, the current `config.tunables.json` can be embedded as `metadata.extraction.tunables_snapshot` for auditability
 - If the fingerprint prompt exceeds `max_prompt_tokens`, excerpts are chunked and **partial fingerprints are merged using a second LLM merge pass** (pairwise merge with a dedicated merge prompt).
 - Common-phrase validation now includes a deterministic prefilter (honorifics + capitalization‑ratio heuristics, entity blacklist, date patterns) and an optional LLM phrase‑ranking step that drops likely proper‑name phrases before final selection.
 - Rare‑word selection can be ranked by the same LLM validation call used for common phrases, to de‑prioritize proper names before truncation.
+- `config.rewrite_checks.json` holds the English word lists for the [checks after a rewrite](#checks-after-a-rewrite).
+- `config.style_metrics.json` defines what the author profile compares, and `config.style_reference.json` holds the statistics of the writers it is compared with. See [Comparing with your own reference writers](#comparing-with-your-own-reference-writers).
 - **Corpus size guidance:** diminishing returns typically appear once core style statistics stabilize. As a rule of thumb, ~20–50k words often yields a stable fingerprint for a single author/genre; ~100k words usually captures most steady signals. If key rates (sentence/paragraph distributions, punctuation per 1k words, function‑word profile, stance rates) drift by <1–2% after adding another 10–20k words, you’re likely in the diminishing‑returns zone. More data still helps when you’re mixing genres/eras or chasing rare rhetorical/lexical signals.
 
 ### Tunables: `config.tunables.json`
 
 `apply_fingerprint.py` uses `config.tunables.json` to determine which humanizer guidelines conflict with the fingerprint or the input Markdown style. Any rule that conflicts is dropped before prompting. `fingerprint_style.py` can also embed a `tunables_snapshot` under `metadata.extraction` to preserve the exact tunables used during profile creation.
 
-Example (`config.tunables.json` project configuration example):
+The tracked `config.tunables.json`:
 
 ```json
 {
@@ -316,10 +390,11 @@ Example (`config.tunables.json` project configuration example):
     "contractions_avoid_threshold": 2.0,
     "contractions_use_threshold": 0.5,
     "heading_title_case_keep_rate": 0.6,
-    "boldface_keep_per_1000w": 3.0,
+    "boldface_keep_per_1000w": 100.0,
     "inline_header_list_keep_rate": 0.2
   },
   "humanizer_mandatory": {
+    "respect_author_habits": true,
     "avoid_em_dashes": true,
     "emoji_policy": "replace",
     "normalize_double_quotes": true,
@@ -340,40 +415,85 @@ Example (`config.tunables.json` project configuration example):
       "enabled": true,
       "allowlist": ["quick win"]
     },
-    "force_local_spelling_LLM": "none",
+    "force_local_spelling_LLM": "us",
     "force_local_spelling_rules": "canadian"
   },
   "perplexity_level": "default",
   "perplexity_profiles": {
     "default": {
-      "humanizer_variance": { "max_ops_per_1000w": 0.5 },
-      "humanization_controller": { "quantiles": [0.25, 0.5, 0.75], "range_pct": 0.15 },
-      "chunking": { "max_input_tokens": 23000, "min_chunks_when_perturbing": 2 },
-      "llm": { "temperature_multiplier": 1.0 }
+      "humanizer_variance": {
+        "max_ops_per_1000w": 0.5
+      },
+      "humanization_controller": {
+        "quantiles": [0.25, 0.5, 0.75],
+        "range_pct": 0.15
+      },
+      "chunking": {
+        "min_chunks_when_perturbing": 2
+      },
+      "llm": {
+        "temperature_multiplier": 1.0
+      }
     },
     "low": {
-      "humanizer_variance": { "max_ops_per_1000w": 1.0 },
-      "humanization_controller": { "quantiles": [0.2, 0.5, 0.8], "range_pct": 0.2 },
-      "chunking": { "max_input_tokens": 23000, "min_chunks_when_perturbing": 3 },
-      "llm": { "temperature_multiplier": 1.0 }
+      "humanizer_variance": {
+        "max_ops_per_1000w": 1.0
+      },
+      "humanization_controller": {
+        "quantiles": [0.2, 0.5, 0.8],
+        "range_pct": 0.2
+      },
+      "chunking": {
+        "min_chunks_when_perturbing": 3
+      },
+      "llm": {
+        "temperature_multiplier": 1.0
+      }
     },
     "medium": {
-      "humanizer_variance": { "max_ops_per_1000w": 1.5 },
-      "humanization_controller": { "quantiles": [0.15, 0.5, 0.85], "range_pct": 0.25 },
-      "chunking": { "max_input_tokens": 23000, "min_chunks_when_perturbing": 4 },
-      "llm": { "temperature_multiplier": 1.0 }
+      "humanizer_variance": {
+        "max_ops_per_1000w": 1.5
+      },
+      "humanization_controller": {
+        "quantiles": [0.15, 0.5, 0.85],
+        "range_pct": 0.25
+      },
+      "chunking": {
+        "min_chunks_when_perturbing": 4
+      },
+      "llm": {
+        "temperature_multiplier": 1.0
+      }
     },
     "high": {
-      "humanizer_variance": { "max_ops_per_1000w": 2.0 },
-      "humanization_controller": { "quantiles": [0.1, 0.5, 0.9], "range_pct": 0.3 },
-      "chunking": { "max_input_tokens": 23000, "min_chunks_when_perturbing": 5 },
-      "llm": { "temperature_multiplier": 1.0 }
+      "humanizer_variance": {
+        "max_ops_per_1000w": 2.0
+      },
+      "humanization_controller": {
+        "quantiles": [0.1, 0.5, 0.9],
+        "range_pct": 0.3
+      },
+      "chunking": {
+        "min_chunks_when_perturbing": 5
+      },
+      "llm": {
+        "temperature_multiplier": 1.0
+      }
     },
     "extreme": {
-      "humanizer_variance": { "max_ops_per_1000w": 2.0 },
-      "humanization_controller": { "quantiles": [0.1, 0.5, 0.9], "range_pct": 0.3 },
-      "chunking": { "max_input_tokens": 23000, "min_chunks_when_perturbing": 5 },
-      "llm": { "temperature_multiplier": 2.0 }
+      "humanizer_variance": {
+        "max_ops_per_1000w": 2.0
+      },
+      "humanization_controller": {
+        "quantiles": [0.1, 0.5, 0.9],
+        "range_pct": 0.3
+      },
+      "chunking": {
+        "min_chunks_when_perturbing": 5
+      },
+      "llm": {
+        "temperature_multiplier": 2.0
+      }
     }
   },
   "humanizer_variance": {
@@ -499,7 +619,7 @@ Example (`config.tunables.json` project configuration example):
     "quoted_ratio_force": 0.08
   },
   "chunking": {
-    "max_input_tokens": 23000,
+    "max_input_tokens": 10000,
     "chunk_split_on": "sentence",
     "chunk_summary": {
       "enabled": true,
@@ -518,9 +638,26 @@ Example (`config.tunables.json` project configuration example):
   },
   "style_retry": {
     "enabled": true,
-    "threshold": 0.60,
-    "max_retries": 2,
-    "voice_max_retries": 2
+    "use_calibrated_threshold": true,
+    "threshold": 0.500,
+    "max_retries": 1,
+    "voice_max_retries": 1
+  },
+  "rewrite_checks": {
+    "meaning": true,
+    "banned_words": true,
+    "repair_banned_words": true,
+    "removed_habits": true
+  },
+  "count_goals": {
+    "enabled": true
+  },
+  "keep_fitting": {
+    "enabled": true,
+    "min_words": 500,
+    "min_corpus_segments": 10,
+    "min_probability": 0.97,
+    "max_spreads_away": 3.0
   },
   "section_restore": {
     "enabled": true,
@@ -567,8 +704,9 @@ Example (`config.tunables.json` project configuration example):
 - `inline_header_list_keep_rate` (0–1): if the input uses inline-header list style (e.g., `- **Label:** text`) **at or above** this ratio, the “avoid inline-header lists” guideline is dropped.
 
 **Mandatory Deterministic Guards (`humanizer_mandatory`)**
-*These are hard post-processing rules that apply regardless of stylistic variability.*
-- `avoid_em_dashes` (boolean): when true, em‑dashes are always removed in the output regardless of other signals.
+*These are hard post-processing rules.*
+- `respect_author_habits` (boolean, default true): the author's measured habits win over general writing rules. Em dashes stay when the author uses at least `humanizer_conflicts.em_dash_keep_rate`, and a guideline is dropped when it tells the model to avoid a word this author favours. Set it to `false` to apply every rule to everyone.
+- `avoid_em_dashes` (boolean): when true, em‑dashes are removed from the output, except as described above.
 - `emoji_policy` (`remove`, `replace`, or `none`): remove emojis, replace common ones with conventional monochrome symbols, or disable emoji handling.
 - `normalize_double_quotes` (boolean): when true, curly double quotes are normalized to straight quotes.
 - `normalize_single_quotes` (boolean): when true, curly single quotes are normalized to straight apostrophes. Backticks (including Markdown code ticks like `` ` `` and ``` ``` ``) are not changed.
@@ -605,7 +743,7 @@ Example (`config.tunables.json` project configuration example):
 - Deterministic heading-case handling (either `identical`, or `by-level` with at least one non-`automatic` level) causes heading-style humanizer rules (for example, “Title Case in Headings”) to be dropped and logged as deterministic conflicts.
 
 **Stochastic Humanizer Perturbations (`humanizer_variance`)**
-*These controls bound randomness so variation is deliberate, reproducible, and limited.*
+*These controls bound randomness so variation is deliberate, reproducible, and limited. At present only the Rust version makes these edits; in Python the settings have no effect, except that `seed` also drives the controller overlays.*
 - `humanizer_variance.enabled` (boolean): enables bounded stochastic micro‑variation during application.
 - `humanizer_variance.seed` (integer): RNG seed for deterministic runs.
 - `humanizer_variance.max_ops_per_1000w` (float): maximum number of micro‑operations per 1000 words. **Recommendation:** start at `0.5`; `0.5–1.5` is usually safe. Values above `2.0` can begin to feel noisy unless the input is highly repetitive.
@@ -651,7 +789,7 @@ Recommended workflow:
 1. Measure first (so you can see whether changes help).
    - Run `apply_fingerprint.py ... --metrics -v` and compare the printed humanization metrics and aggregate 0-100 score for input vs output.
 
-2. Increase bounded stochastic variation (fastest knob, meaning-preserving when kept small).
+2. Rust version only: increase bounded stochastic variation (fastest knob, meaning-preserving when kept small). In Python, go to step 3.
    - Increase `humanizer_variance.max_ops_per_1000w` in small steps:
      - `0.5 -> 1.0 -> 1.5` (stop if the output starts to feel noisy or meaning shifts).
    - Use `--seed 0` (or `--seed` with no value) to randomize the seed for that run, so repeated runs do not converge on the same micro-edits.
@@ -665,11 +803,11 @@ Recommended workflow:
 
 4. Give perturbations more "surface area" (optional).
    - Lower `chunking.max_input_tokens` so a long document becomes more chunks (more overlay samples, more variance opportunities).
-   - If the input is short but you still want perturbations to have room, raise `chunking.min_chunks_when_perturbing` (for example, `2 -> 3`).
+   - If the input is short but you still want perturbations to have room, raise `chunking.min_chunks_when_perturbing` (for example, `2 -> 3`). Chunks are only split between paragraphs, so a one-paragraph input stays one chunk.
    - Tradeoff: more chunks means more LLM calls and more opportunities for coherence drift; chunk summaries help, but you still pay latency.
 
 5. Last resort: increase model randomness.
-   - Slightly increase `temperature` in `config.llm.json` (for example, `0.2 -> 0.3` or `0.4`).
+   - Slightly increase `temperature` in `config.llm.private.json` (for example, `0.2 -> 0.3` or `0.4`).
    - Tradeoff: this increases global sampling variance, which can increase semantic drift risk. Prefer the bounded mechanisms above first.
 
 **Lexical Lists (`lexical_signals`, `lexical_avoidance`)**
@@ -728,11 +866,11 @@ If the run header shows `Mode fiction (detected); quotes mutable` but your docum
 **Chunking, Continuity, and Recovery (`chunking`)**
 *These settings define chunk size/splitting, continuity summaries, and fallback behavior on invalid outputs.*
 - `chunking.max_input_tokens` (integer): hard cap on input tokens per chunk (after prompt overhead). Lower values increase chunk count but reduce per‑request latency and timeouts.
-- `chunking.chunk_split_on` (`word`, `sentence`, or `paragraph`): primary unit for chunking. `sentence` is default. If a paragraph exceeds the token budget, it falls back to sentence splitting for that chunk; if a single sentence is still too long, it falls back to word splitting just for that chunk. Bullet/numbered list lines are treated as sentence units even without terminal punctuation.
+- `chunking.chunk_split_on` (`word`, `sentence`, or `paragraph`): primary unit for chunking. `sentence` is default. If a paragraph exceeds the token budget, it falls back to sentence splitting for that chunk; if a single sentence is still too long, it falls back to word splitting just for that chunk. List items and headings are kept whole when they fit, and a table that fits in a chunk is not cut. Indentation, line breaks and blank lines at the cuts are kept, so nested lists and paragraphs come back as they were.
 - `chunking.chunk_summary.enabled` (boolean): when true, each chunk asks the LLM for a short rolling summary of the “gist so far” to carry into the next chunk. This helps maintain narrative/topic continuity across many chunks and is excluded from the final output.
 - Retry optimisation: the chunk summary is requested on attempt 1 only, then reused across style/voice retries to reduce prompt tokens. Exception: if the first summary is empty or meta/task-focused, one refresh request is allowed on a later attempt. The final chunk does not request a summary.
 - `chunking.chunk_summary.summary_words` (integer): target word count for the rolling summary (project config currently `50`; internal fallback default `25`). Keep small to minimise token overhead.
-- `chunking.min_chunks_when_perturbing` (integer): enforce a minimum number of chunks when perturbations are enabled (humanizer variance or controller overlays), so variability has room to express.
+- `chunking.min_chunks_when_perturbing` (integer): aim for a minimum number of chunks when perturbations are enabled (humanizer variance or controller overlays), so variability has room to express. Extra chunks are cut only between paragraphs; an input with too few paragraphs gets fewer chunks.
 - `chunking.recovery_split_max_depth` (integer): when the LLM repeatedly returns invalid output for a chunk, this controls how many recursive recovery splits may be attempted.
 - `chunking.recovery_split_min_chars` (integer): minimum chunk size (in characters) before attempting recovery splitting; smaller chunks are preserved verbatim instead.
 - `chunking.variance_aware.enabled` (boolean): when true, chunk sizes are scaled based on baseline variability (higher variance -> smaller chunks).
@@ -744,31 +882,49 @@ If the run header shows `Mode fiction (detected); quotes mutable` but your docum
 **Style/Voice Retry Budgets (`style_retry`)**
 *These budgets cap compliance retries and forced-person voice retries for each chunk.*
 - `style_retry.enabled` (boolean): enable/disable the actionable feedback retry pass after measuring style compliance.
-- `style_retry.threshold` (0–1): retry when compliance score is below this threshold (project config currently `0.60`; internal fallback default `0.75`). Lower values trigger fewer retries (more permissive); higher values trigger more retries (stricter). `0.0` effectively disables threshold-based retries, while `1.0` retries unless the output is nearly perfect.
+- `style_retry.use_calibrated_threshold` (boolean, default true): when the fingerprint has an author profile, retry below the threshold measured for that author and passage length. `--style-retry-threshold` overrides it for one run.
+- `style_retry.threshold` (0–1): used when there is no author profile or `use_calibrated_threshold` is false. Retry when compliance score is below this threshold (currently `0.50` here and `0.55` in the Rust version; internal fallback default `0.75`). Lower values trigger fewer retries (more permissive); higher values trigger more retries (stricter). `0.0` effectively disables threshold-based retries, while `1.0` retries unless the output is nearly perfect.
 - `style_retry.max_retries` (integer): maximum additional retry passes for the style loop after the initial attempt.
 - `style_retry.voice_max_retries` (integer): maximum retry passes for the forced-person voice loop (`--1st-person` / `--2nd-person` / `--3rd-person`). If omitted, it inherits `style_retry.max_retries`.
 
-What `style_retry.threshold` actually measures
+What the style score measures
 
-The "compliance score" is a local, interpretable similarity score in the range 0 to 1 computed after each chunk rewrite. It compares the output chunk's measured stylometric signals against the fingerprint's measured corpus signals and aggregates the result:
+The style score (0 to 1) compares a rewrite with the author, using measurements of author-voice text only: blockquotes, references and citations are left out, and so are multi-word quotations in non-fiction. It says nothing about meaning. It only decides whether another LLM call is worth spending. In verbose logs it is the `score=X.XXX` value of each attempt.
 
-- `1.0` means the output chunk's measurements closely match the fingerprint measurements across the scored sections.
-- `0.0` means large divergence across one or more scored sections.
+**Fingerprints with an author profile** (`measurements.style_profile`, see [Building a Style Fingerprint](#1-building-a-style-fingerprint)):
 
-The score is based on measurements of author-voice text only (blockquotes/references/citations are excluded, and in non-fiction mode multi-word quotations are preserved and excluded from measurement). It is not a meaning-preservation score; it is only used to decide whether to spend additional LLM calls to better match the fingerprint.
+- Each value is judged by how unusual it is *for this author*: `z = |out - average| / spread`, where the average and spread come from 500-word segments of the corpus. The spread is adjusted to the length of the passage, and the value scores `1 - min(z, 4) / 4`. A difference counts little where the author varies a lot, and much where the author is steady.
+- For about 145 common words, the *pattern* is compared: does the text use more, or less, of the same words as this author, relative to other writers (cosine similarity, scaled to 0-1)? This section counts five times as much as any other, because it identifies authors best.
+- What says how certain, how often or how many is measured but never scored: 85 of the common words (`meaning_words` in `config.style_metrics.json`, such as "not", "may" and "often") and the rates of hedging, boosting, directives and certainty. Otherwise dropping a "may" could raise the score.
+- When a range in `targets` no longer contains the author's average, because you edited it, the middle of that range becomes the goal.
+- `validators.weights` (or the older `scoring_weights`) changes the balance between sections. A section you do not name counts as an average one.
+- The threshold is halfway between what the author's own unseen text scores and what other writers' text scores, at the length of the passage. `style_retry.threshold` is not used.
 
-Under the hood, the compliance score is a weighted average of section-level similarities. Each section contributes a 0-1 subscore computed from an explicit distance:
+**Fingerprints without one** keep the original scoring: histograms by total variation (`score = 1 - 0.5 * sum_i |p_i - q_i|`), rates by clipped relative error (`score = 1 - clip(|out - target| / max(|target|, 1), 0, 1)`), averaged by section with `validators.weights` when present. They use `style_retry.threshold`.
 
-- Histogram sections (sentence length, paragraph length): distance is total variation, `d = 0.5 * sum_i |p_i - q_i|` (ranges 0-1), then `score = 1 - d`.
-- Scalar/rate sections (punctuation rates, stance signals, rhetoric moves, epistemic profile, syntax texture, etc.): distance is a clipped relative error, `d = |out - target| / max(|target|, 1)`, then `score = 1 - clip(d, 0, 1)`. Multi-field sections average their per-field distances before scoring.
+<u>How to pick a threshold yourself</u> (only needed without a profile, or to be stricter or looser than the calibrated one):
 
-Section weights come from `fingerprint.validators.weights` when present; otherwise, sections are averaged equally. In verbose logs, the per-attempt `score=X.XXX` value is this aggregate compliance score.
+- Treat it as a "good enough" gate, not a guarantee. Scores are computed per chunk, so short chunks are noisier.
+- If most chunks stay below it even after retries, it is too strict for that fingerprint and input. Lower it, or reduce the number of retries to cap cost.
+- To stress some signals over others, adjust `validators.weights` in the fingerprint instead of raising the threshold.
 
-<u>How to pick a threshold:</u>
+**Checks After a Rewrite (`rewrite_checks`)**
+*These switch the [checks after a rewrite](#checks-after-a-rewrite) on or off. All are on by default.*
+- `rewrite_checks.meaning` (boolean): compare each rewritten sentence with the draft and list possible changes of meaning. Among several attempts, the one with the fewest is kept.
+- `rewrite_checks.banned_words` (boolean): search the result for `lexicon.avoid_words` and `lexicon.avoid_phrases`.
+- `rewrite_checks.repair_banned_words` (boolean): send sentences with banned words back once per chunk. This is one extra LLM call, and only when a banned word is found.
+- `rewrite_checks.removed_habits` (boolean): report what the draft had and the rewrite has clearly less of.
 
-- Treat it as a "good enough" gate, not a guarantee of perfection. Because compliance is computed per chunk, short chunks and high-variance writing tend to have noisier measurements.
-- If most chunks plateau below your threshold even after retries, the threshold is usually too strict for that fingerprint/input pair. Lower it (for example, `0.75 -> 0.65`) or reduce the number of retries to cap cost.
-- If you care about only a subset of signals, adjust `fingerprint.validators.weights` to emphasize them, rather than pushing the global threshold very high.
+**Whole-Number Goals (`count_goals`)**
+- `count_goals.enabled` (boolean, default true): when the fingerprint has an [author profile](#the-author-profile), tell the model how many commas, semicolons, colons, pairs of parentheses, em dashes, contractions, and short and long sentences a passage has now, and how many are normal for this author at that length. At most six goals are sent, and only for counts outside the normal range.
+
+**Passages That Already Fit (`keep_fitting`)**
+*A passage is left as it is only if it passes every one of these; see [Keeping passages that already fit](#keeping-passages-that-already-fit).*
+- `keep_fitting.enabled` (boolean, default true): leave such passages out of the rewrite.
+- `keep_fitting.min_words` (integer, default 500): shortest passage that is judged.
+- `keep_fitting.min_corpus_segments` (integer, default 10): the author profile must rest on at least this many 500-word segments, about 5,000 words.
+- `keep_fitting.min_probability` (0–1, default 0.97): lower end of the 90% confidence interval of the match probability. The probability cannot exceed 0.99.
+- `keep_fitting.max_spreads_away` (number, default 3.0): no single scored value may differ from the author's average by more than this many spreads.
 
 **Section Restoration (`section_restore`)**
 *These thresholds control recovery of missing sections after rewriting.*
@@ -801,16 +957,16 @@ All thresholds are conservative defaults. Lowering a threshold increases the lik
 
 **Retry semantics (clear execution order)**
 
-- `config.llm.json:max_retries`:
-  Applies to each HTTP call to the LLM endpoint (`chat_completions`). It retries transport/transient failures (timeouts, 429/5xx, connection errors) with exponential backoff.
-- `config.llm.json:backoff_base_seconds` / `backoff_max_seconds`:
+- `max_retries` in your LLM settings:
+  Applies to each HTTP call to the LLM endpoint (`chat_completions`). It retries transport/transient failures (timeouts, 429/5xx, connection errors) with exponential backoff. Over HTTP the Python tools also retry other errors, such as a rejected key (401); the Rust version stops at once.
+- `backoff_base_seconds` / `backoff_max_seconds` in your LLM settings:
   Controls the sleep schedule for the transport retries above.
-- `config.llm.json:max_retries` (second use in apply path):
+- `max_retries` in your LLM settings (second use in apply path):
   The chunk-rewrite loop also uses this budget to recover invalid model payloads (for example missing/empty `final_markdown`), re-calling the model before falling back to split recovery or verbatim preserve. Before invoking LLM repair, the apply parser attempts deterministic repair for common malformed JSON string quoting in `final_markdown`, `chunk_summary`, deviation `reason` fields, and `self_check.notes`.
 - `style_retry.enabled`:
   Enables/disables threshold-based style retry logic entirely.
 - `style_retry.threshold`:
-  If local compliance score is below threshold, a style retry pass is attempted (subject to `style_retry.max_retries`). Retry prompts include prioritized failed constraints, actual vs target measurements, response diagnostics such as long sentences/repetition, and explicit preservation instructions.
+  If the style score is below the calibrated threshold (or this value, see `style_retry.use_calibrated_threshold`), a style retry pass is attempted (subject to `style_retry.max_retries`). There is none when no difference is large enough to correct. Retry prompts include prioritized failed constraints, actual vs target measurements, response diagnostics such as long sentences/repetition, sentences whose meaning may have changed, whole-number goals, and explicit preservation instructions. A possible change of meaning alone does not cause a retry, because the check also lists harmless pairs.
 - `style_retry.max_retries`:
   Sets retry budget for the style loop (additional passes after the base attempt).
 - `style_retry.voice_max_retries`:
@@ -841,6 +997,8 @@ If present, `config.avoid.txt` provides a hard “never use” list. Each non-em
 
 - Injected into fingerprinting as hard lexicon avoids
 - Merged into `lexicon.avoid_words` during application (even if the fingerprint does not include them)
+
+The model is told not to use these entries, and the finished text is searched for them, see [Checks after a rewrite](#checks-after-a-rewrite). A banned word can still remain, for example in a heading, a protected quotation or a sentence whose correction was rejected. What the search finds and leaves is listed in the deviations report. If a ban must hold, for example for legal reasons, look there and search the result yourself.
 
 Organizational bans, regulatory requirements or personal preferences may take precedence over the author's stylistic choices.
 
@@ -888,13 +1046,42 @@ To specify a non-default configuration path, pass `-c/--config`. If `--profile-i
 
 By default, common phrases are validated using an additional LLM pass to filter out OCR errors and citation fragments. This can be disabled via `--no-phrase-validation`.
 
-Large corpora are automatically chunked according to `max_prompt_tokens`; override this with `--max-prompt-tokens`.
+Large corpora are automatically chunked according to `max_prompt_tokens`; override this with `--max-prompt-tokens`. Three more options limit what is read and sent: `--max-files` (default 2,000), `--max-bytes-per-file` (default 2,000,000) and `--excerpt-char-budget`, the total length of the excerpts for the model in characters (default 180,000).
 
 The process will:
 - Extract the archive
-- Measure stylistic statistics (excluding blockquotes, reference sections, footnotes, boilerplate notices, and inline citations)
+- Measure stylistic statistics (excluding blockquotes, reference sections, footnotes, and inline citations)
 - Send measurements and excerpts to the LLM
+- Add the author profile, which the LLM does not see
 - Produce `my_fingerprint.json`
+
+#### The author profile
+
+`measurements.style_profile` records, as plain numbers:
+
+- the average and spread of 43 measurements over 500-word segments of the corpus,
+- how often the author uses each of about 230 common words, next to other writers, marked `more`, `typical` or `less`,
+- how the author's own held-out text and other writers' text score.
+
+It needs about 1,000 words, and gives a clearer picture from 10,000. For a small corpus, typical values of other writers fill in what cannot be measured. When the LLM writes a target range that leaves out the author's own average, the range is widened to include it.
+
+To add the profile to a fingerprint you already have, or to update it, run this with the same corpus. It takes seconds, calls no LLM and changes nothing else in the file:
+
+```bash
+python fingerprint_style.py -a my_corpus.tar.gz -o my_fingerprint.json --refresh-profile
+```
+
+Add `--fiction` or `--non-fiction` if you used it when you made the fingerprint. The command lists any target range that excludes the author's average and leaves it as it is, because you may have edited it on purpose. Fingerprints without a profile keep working and scoring as before.
+
+#### Comparing with your own reference writers
+
+The bundled reference holds statistics, not text, of seven public-domain novels from the 19th century. It tells an author from those writers well, but two present-day authors of similar non-fiction less well. If you have texts by at least three other writers of your genre, with 10,000 words or more each, build your own reference and refresh your fingerprints:
+
+```bash
+python scripts/build_style_reference.py "First writer=texts/first" "Second writer=texts/second" "Third writer=texts/third.txt"
+```
+
+This writes `config.style_reference.private.json`, which git ignores and which replaces the bundled reference. It holds statistics and the names you give, no text. Use only texts you are allowed to use. The Rust version always builds profiles with the bundled reference, but it can use a fingerprint that Python made with yours.
 
 ---
 
@@ -916,11 +1103,49 @@ Alternatively, use the wrapper script:
   -i draft.md
 ```
 
-Specify a non-default configuration path with `-c/--config`. Normal output is compact; progress details are enabled with `-v/--verbose`. To inspect LLM JSON responses, pass `--debug`; each parsed response is emitted to stderr as a jq-formatted JSON object. `-f/--fingerprint` appends `.json` if no extension is given. Long inputs are chunked automatically based on `max_prompt_tokens`; override this with `--max-prompt-tokens`.
+Specify a non-default configuration path with `-c/--config`. Normal output is compact; progress details are enabled with `-v/--verbose`. To inspect LLM JSON responses, pass `--debug`; each parsed response is emitted to stderr as a jq-formatted JSON object. `-f/--fingerprint` appends `.json` if no extension is given. Long inputs are chunked automatically based on `max_prompt_tokens`; override this with `--max-prompt-tokens`. `--tunables PATH` uses another file than `config.tunables.json`.
 
-Style compliance is scored locally. If the score falls below the threshold, the system performs bounded retry passes according to `style_retry` tunables (or CLI overrides) and produces actionable feedback between attempts: top failed constraints, actual vs target measurements, response diagnostics, and preservation instructions (disable with `--no-style-retry`, adjust with `--style-retry-threshold` or `--max-style-retries`).
+Style compliance is scored locally. The result table shows the style score of the draft and of the rewrite, next to the usual scores of the author's own text and of other writers. If a chunk's score falls below the threshold, which is measured for each author when the fingerprint has an [author profile](#the-author-profile), the system performs bounded retry passes according to `style_retry` tunables (or CLI overrides) and produces actionable feedback between attempts: top failed constraints, actual vs target measurements, response diagnostics, and preservation instructions (disable with `--no-style-retry`, adjust with `--style-retry-threshold` or `--max-style-retries`).
 
-If `general-guidelines.md` is present in the repository root or next to the scripts, its humanization rules (adapted from softaworks/agent-toolkit by @leonardocouy) are parsed with an LLM by default. Deterministically conflicting guidance (based on fingerprint signals such as em-dash rate, hedging or first-person use) is dropped before prompting. This introduces one additional LLM call when enabled. Parsed rules are cached in `humanizer_rules.cache.json` next to the scripts and are only re-parsed when `general-guidelines.md` changes. LLM parsing can be disabled via `--no-humanizer-llm-parse`, or the guidelines can be disabled entirely via `--no-humanizer-guidelines`.
+#### Checks after a rewrite
+
+Three checks run on every rewrite, without a language model. What they find is in the deviations report, and the result table gives the totals. They never reject a rewrite.
+
+**Meaning** (`meaning_check`). The sentences of the draft and the rewrite are lined up by the words they share. A pair is listed when a number, a name, a negation, a word of certainty ("may", "probably") or a word of scope ("all", "only", "some") is on one side only, and a sentence when it was dropped or added. Compare the listed pairs with the draft. Many say the same in other words, and a change that uses none of these words is not found:
+
+| Kind | Planted errors found | Pairs listed per 1,000 words |
+| --- | --- | --- |
+| Number | 96% | 0.03 |
+| Name | 88% | 0.04 |
+| Negation | 80% | 0.88 |
+| Certainty | 70% | 0.71 |
+| Scope | 97% | 0.41 |
+| Dropped sentence | 95% | 0.14 |
+| Added sentence | 91% | 0.07 |
+
+These figures come from 34 real rewrites (71,000 words). The word lists were tuned on the same rewrites, so expect somewhat worse results elsewhere. The lists are English; in other languages only numbers and dropped or added sentences are checked. Protected text, such as quotations in non-fiction, is not compared because it cannot change.
+
+**Banned words** (`lexicon.avoid_words`). The result is searched for whole words and phrases from `lexicon.avoid_words` and `lexicon.avoid_phrases`, without regard to case. Sentences that hold one go back to the model once, on their own. A correction is used only if it is free of banned words, keeps its placeholders, has a similar length and passes the meaning check. Headings are reported, not corrected.
+
+**What was taken out** (`removed_habits`). Rewriting tends to flatten a text. For drafts of 250 words or more, the report compares contractions, first person, questions, the variety of words and the variety of sentence lengths, and says whether each was `kept` (no clear loss), `removed`, `removed_as_author_writes` (the rewrite is closer to the author's own average) or `removed_as_asked` (you forced another person).
+
+#### Keeping passages that already fit
+
+If part of a draft already reads like the author, for example because the author wrote it, a rewrite can only harm it. Such a passage is not sent to the model; the model sees its first and last words, so that the text around it connects. The bar is high on purpose. All of this must hold for a passage of at least 500 words of plain paragraphs:
+
+- its style score is at least what the author's own unseen text typically reaches,
+- the match probability is at least 0.97 even at the lower end of its 90% confidence interval,
+- no scored value is more than 3 spreads from the author's average,
+- it holds no banned word, and no dash or emoji that would have to go,
+- the author profile rests on at least 10 segments of 500 words.
+
+On unseen 500-word passages, 31% of the author's own passed. So did 0.3% of passages by other novelists, 1.2% between two present-day authors of similar non-fiction, and none written by a language model. With a corpus of only 2,000 words, 5% passed between the two present-day authors, hence the last condition.
+
+Each run of plain paragraphs is judged from its start in pieces of about 500 words. Headings, lists, quotations and code end a run. So a passage by the author is often missed when it follows other text without a heading, and it is then rewritten as before. The reverse also happens: one test piece passed although a language model had written a quarter of it.
+
+Kept passages are listed as `kept_passages` in the deviations report. Straight quotes and local spelling still apply to them, so that the document stays consistent. With a forced narrative person nothing is kept. To rewrite everything, set `keep_fitting.enabled` to `false`.
+
+If `general-guidelines.md` is present in the repository root or next to the scripts, its humanization rules (adapted from softaworks/agent-toolkit by @leonardocouy) are parsed with an LLM by default. Deterministically conflicting guidance (based on fingerprint signals such as em-dash rate, hedging or first-person use) is dropped before prompting, and so are guidelines against words that this author favours. This introduces one additional LLM call when enabled. Parsed rules are cached in `humanizer_rules.cache.json` next to the scripts and are only re-parsed when `general-guidelines.md` changes. LLM parsing can be disabled via `--no-humanizer-llm-parse`, or the guidelines can be disabled entirely via `--no-humanizer-guidelines`.
 
 Pronoun override flags let you force the narrative voice regardless of the fingerprint: `--1st-person`, `--2nd-person`, or `--3rd-person`. When `--3rd-person` is combined with `--author-name AUTHOR_NAME`, the LLM is instructed to occasionally use that name instead of he/she/they where it reads naturally, including once after each Markdown heading when the following prose naturally refers to the author/narrator.
 
@@ -951,7 +1176,7 @@ Notes and common gotchas:
 `--local-spelling-llm {none|canadian|australian|british|us}` overrides only `humanizer_mandatory.force_local_spelling_LLM`.  
 `--local-spelling-rules {none|canadian|australian|british|us}` overrides only `humanizer_mandatory.force_local_spelling_rules`.  
 `--perplexity {default|low|medium|high|extreme}` overrides tunables `perplexity_level` for a single run.  
-`--roster [int]` enables multi-model chunk routing from `config.llm.roster.json`; with an integer seed, each roster cycle is shuffled deterministically and no model repeats until all entries are used. Roster entries inherit `think`/`reasoning_effort` from `config.llm.json` unless explicitly overridden; blank or missing values keep the inherited defaults.  
+`--roster [int]` enables multi-model chunk routing from the [model roster](#model-roster); with an integer seed, each roster cycle is shuffled deterministically and no model repeats until all entries are used. Roster entries inherit `think`/`reasoning_effort` from your LLM settings unless explicitly overridden; blank or missing values keep the inherited defaults.  
 `--seed [int]` overrides `humanizer_variance.seed` for a single run (`0` or omitted value = random seed). The override also drives controller‑overlay sampling so both systems remain aligned.
 `--query perplexity` (or `--query=perplexity`) prints the configured perplexity level on a single line and exits; other arguments are ignored.
 
@@ -1020,7 +1245,7 @@ So in the example, the first “program” sees `compile` nearby and is blocked 
 Lexical avoidance vs. local spelling: avoidance checks are normalized to **US spelling** for matching, then the **output** is normalized to the selected local spelling. This avoids missing soft avoids when the output uses local variants (for example, “colour” vs “color”). Fingerprints store lexicon entries in a **US‑normalized baseline** so cross‑profile comparisons are consistent, and local spelling is applied only at rewrite time.
 
 Embedded BASE64 images are removed from prompts to avoid excessive token usage and re-inserted into the rewritten output.
-Blockquotes, reference sections, footnotes, boilerplate notices, and inline citations are preserved verbatim and excluded from style transfer.
+Blockquotes, reference sections, footnotes, and inline citations are preserved verbatim and excluded from style transfer.
 
 Outputs:
 - `draft.md.styled.md`: rewritten text
@@ -1053,7 +1278,7 @@ Wrapper script:
 
 `--api` is also accepted by the wrapper because all args are passed through unchanged.
 
-The API stores fingerprints in a repository-root subdirectory (`fingerprint_store/`) as:
+The API stores fingerprints in a repository-root subdirectory (`fingerprint_store/`), or in the folder given with `--store-dir`, as:
 - `<guid>.fingerprint.json`
 - `<guid>.meta.json`
 
@@ -1099,15 +1324,19 @@ Swagger/OpenAPI artifacts:
 - `api/swagger/openapi.yaml`
 - `api/swagger/openapi.json`
 
+`make` and `apply` need a language model. Until the [LLM settings](#configuration) are filled in, they answer with status 503, `"error": "llm_not_configured"` and instructions in `detail`. You can fill them in while the server runs.
+
 The API also serves:
-- `GET /health`
+- `GET /health` (`llm_configured` tells whether the LLM settings are filled in)
 - `GET /openapi.yaml`
 - `GET /openapi.json`
 
 `rate` probability details:
 - Base score: local style compliance score (`0..1`) from the same measurement layer used by rewrite retries.
-- Calibration: logistic mapping centered at the style threshold (default: `config.tunables.json -> style_retry.threshold`).
-- Reliability shrinkage: short segments are shrunk toward `0.5` to reflect lower evidence, and a 90% confidence interval is returned.
+- With an [author profile](#the-author-profile), the probability compares the score with those of the author's own unseen text and of the reference writers at the same length, and counts both as equally likely beforehand. Edited targets do not change it. Python and Rust give the same result.
+- Without one, or when the request sets `threshold`, `slope` or `evidence_tokens`, it is a logistic curve centered at the style threshold (default: `config.tunables.json -> style_retry.threshold`). Rust centers that curve at `0.75`, so do not compare the two.
+- Short segments are drawn toward `0.5`, and a 90% confidence interval is returned.
+- It answers "this author, or one of the reference writers?", not "did this author write it?". Do not use it as proof of authorship.
 
 `similarity` method details:
 - Compares two stored fingerprints directly (no rewrite step).
@@ -1181,11 +1410,12 @@ Contents include:
   - `metadata.corpus.document_count`: number of corpus documents
 - `metadata.corpus.documents`: per-document metadata (path, title when available, size, language/locale, genres, time range)
 - `measurements`: raw statistical signals (including `orthography_signals.spelling_variant`, paragraph rhythm, `lexical_signals.rare_words`, and `lexical_avoidance.rare_words` derived from a built-in common-words list)
+  - `measurements.style_profile`: the [author profile](#the-author-profile)
 - `targets`: stylistic constraints and distributions (including optional persona pronoun preferences)
 - `lexicon`: preferred and avoided words and phrases (`avoid_words` = hard avoids, `avoid_words_soft` = soft avoids)
 - `templates`: syntactic and rhetorical patterns
 - `controls`: strictness, priority ordering, and optional humanizer variance (seeded, bounded micro‑variation)
-- `validators`: scoring weights and checks
+- `validators`: scoring weights (`weights`, by section name) and checks
 - `derived_instructions`: compiled prompts for generation and rewriting
 
 This file is human readable, editable, version controllable and reusable across projects.
@@ -1245,18 +1475,20 @@ The v1.8.x regression suite (no API calls) is found in `tests/test_v1_8_X_regres
 
 The original v2.0 aggregate regression runner remains available as `tests/run_v2_0_X_regression.sh`. Both versioned runners discover the current Python regression tests and exercise the current Rust implementation.
 
-The v2.1.x regression suite adds offline coverage of the MCP client, guideline cache and fallback recovery, CLI options, RPC errors and subprocess cleanup. It runs automatically in the smoke suite.
+The v2.1.x regression suite adds offline coverage of the author profile and its scoring, the checks after a rewrite, the LLM settings files and their checks, the MCP client, guideline cache and fallback recovery, CLI options, RPC errors and subprocess cleanup. It runs automatically in the smoke suite.
 
 ```bash
 python3 tests/test_v2_1_X_regression.py
 ./tests/run_v2_1_X_regression.sh
 ```
 
+Both versions must reproduce `MCP-Rust/testdata/style_profile.json` and `rewrite_checks.json` beside it, so that a fingerprint scores the same and a rewrite is checked the same in each. After an intended change to the measurements, the reference, the scoring or the checks, write them again with `UPDATE_STYLE_FIXTURE=1 python3 tests/test_v2_1_X_regression.py TestAuthorProfile TestRewriteChecks`.
+
 The full runner includes Python and Rust checks; use `--python-only` or `--rust-only` to isolate either implementation. Live inference requires `--llm-tests`.
 
 See [Release Notes (v2.1)](RELEASE_NOTES_v2.1.md) for changes since v2.0.
 
-An LLM connectivity check and the end-to-end fingerprint/apply smoke path can be enabled by passing `--llm-tests` to `run_smoke.sh`, which runs `tests/test_llm_smoke.py` using the same `config.llm.json`.
+An LLM connectivity check and the end-to-end fingerprint/apply smoke path can be enabled by passing `--llm-tests` to `run_smoke.sh`, which runs `tests/test_llm_smoke.py` using the same LLM settings.
 
 ---
 
@@ -1295,9 +1527,13 @@ It is not intended for:
 - Passing generated text off as another person
 - Circumventing authorship or attribution
 
+Do not use these tools to mimic current authors without their consent, or to make readers believe that someone wrote a text they did not write. A closer stylistic match makes this more important, not less.
+
+You are responsible for following these rules. The software does not check whose writing you use and does not refuse work, because it cannot tell a misuse from a legitimate use such as modelling your own style, editing with an author's permission or studying historic authors.
+
 Recommended practice:
-- Use only your own writing or licensed/public-domain corpora
-- Set `do_not_imitate_living_author = true` in controls
+- Use only your own writing, writing you have permission to use, or public-domain corpora
+- Keep `do_not_imitate_living_author` in the fingerprint's controls as a reminder for whoever uses the file. It is a note, not a lock
 - Clearly label AI-assisted outputs when appropriate
 
 ---

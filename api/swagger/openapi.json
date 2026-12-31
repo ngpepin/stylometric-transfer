@@ -34,6 +34,10 @@
                     },
                     "store_dir": {
                       "type": "string"
+                    },
+                    "llm_configured": {
+                      "type": "boolean",
+                      "description": "Whether the LLM settings that /make and /apply need are filled in"
                     }
                   }
                 }
@@ -74,6 +78,9 @@
           "502": {
             "$ref": "#/components/responses/UpstreamError"
           },
+          "503": {
+            "$ref": "#/components/responses/NotConfigured"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           }
@@ -113,6 +120,9 @@
           },
           "502": {
             "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/NotConfigured"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
@@ -219,6 +229,16 @@
       },
       "UpstreamError": {
         "description": "Underlying fingerprint/apply execution error",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "NotConfigured": {
+        "description": "The LLM settings are missing or still hold template text. `error` is `llm_not_configured` and `detail` says what to fill in, and where",
         "content": {
           "application/json": {
             "schema": {
@@ -409,7 +429,7 @@
               "type": "object",
               "additionalProperties": true
             },
-            "description": "Includes an llm_provenance record with per-call model and effective rewrite parameters; credentials and endpoint URLs are excluded. See deviations.schema.json for the detailed report schema."
+            "description": "Includes an llm_provenance record with per-call model and effective rewrite parameters; credentials and endpoint URLs are excluded. May include meaning_check (sentence pairs whose meaning may differ), lexicon.avoid_words (banned words found and left), removed_habits and kept_passages records. See deviations.schema.json for the detailed report schema."
           },
           "apply_stdout": {
             "type": "string"
@@ -438,17 +458,18 @@
             "type": "number",
             "minimum": 0,
             "maximum": 1,
-            "description": "Optional logistic center override (default from style retry threshold)."
+            "description": "Center of a logistic curve that you choose. Setting threshold, slope or evidence_tokens replaces the author's calibration. Without an author profile the default is the style retry threshold."
           },
           "slope": {
             "type": "number",
-            "exclusiveMinimum": 0,
-            "description": "Optional logistic slope override."
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "description": "Slope of that logistic curve."
           },
           "evidence_tokens": {
             "type": "integer",
             "minimum": 1,
-            "description": "Optional evidence scale for short-text reliability shrinkage."
+            "description": "Evidence scale of that curve for short-text reliability shrinkage."
           }
         }
       },
@@ -509,7 +530,8 @@
           },
           "calibration": {
             "type": "object",
-            "additionalProperties": true
+            "additionalProperties": true,
+            "description": "How the probability was computed. The method is author_and_reference_writers when the fingerprint has an author profile and the request sets no curve of its own."
           }
         }
       },

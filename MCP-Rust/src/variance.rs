@@ -341,6 +341,10 @@ pub fn overlay(
         .and_then(Value::as_object_mut)
     {
         m.remove("humanization_baseline");
+        m.remove("style_profile");
+        if let Some(author) = crate::style_profile::usable_profile(fp) {
+            m.insert("word_habits".into(), crate::style_profile::word_habits(&author, 12));
+        }
     }
     if base["enabled"].as_bool() != Some(true) || conf["enabled"].as_bool() != Some(true) {
         return (result, Value::Null);
@@ -469,7 +473,65 @@ pub fn factor(fp: &Value, conf: &Value) -> f64 {
     (max - (max - min) * (mean(&scores) - 1.).clamp(0., 1.)).max(min)
 }
 
+static FILLER_RE: once_cell::sync::Lazy<regex::Regex> =
+    once_cell::sync::Lazy::new(|| regex::Regex::new(r"\b(quite|rather|really|very) +").unwrap());
+
+/// Give `replacement` the capitalization of the word it replaces.
+fn match_case(original: &str, replacement: &str) -> String {
+    if original.chars().next().is_some_and(char::is_uppercase) {
+        replacement[..1].to_uppercase() + &replacement[1..]
+    } else {
+        replacement.to_string()
+    }
+}
+
+/// True when the filler at `start..end` can go without changing the statement.
+///
+/// "Not very", "rather than", "would rather", "quite a few" and "a very old"
+/// all change meaning or grammar once the filler is gone.
+fn is_droppable_filler(text: &str, start: usize, end: usize) -> bool {
+    let word_before = text[..start]
+        .trim_end()
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '\u{2019}'))
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    let directly_after_word = text[..start]
+        .trim_end()
+        .ends_with(|c: char| c.is_alphanumeric());
+    let word_after = text[end..]
+        .split(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    directly_after_word
+        && !word_after.is_empty()
+        && !matches!(word_after.as_str(), "than" | "a" | "an" | "the" | "some")
+        && !matches!(
+            word_before.as_str(),
+            "a" | "an"
+                | "the"
+                | "not"
+                | "never"
+                | "no"
+                | "nor"
+                | "would"
+                | "had"
+                | "this"
+                | "that"
+                | "these"
+                | "those"
+        )
+        && !word_before.ends_with("n't")
+        && !word_before.ends_with("n\u{2019}t")
+        && !word_before.ends_with("'d")
+        && !word_before.ends_with("\u{2019}d")
+}
+
 /// Apply permitted seeded micro-edits within the configured per-word operation budget.
+///
+/// Edits are limited to positions where the substitution keeps the sentence
+/// grammatical and its meaning unchanged.
 pub fn perturb(input: &str, seed: u64, rate: f64, allowed: &Value) -> (String, Vec<Value>) {
     let mut remaining = (text::word_count(input) as f64 / 1000. * rate).max(0.) as usize;
     let mut output = input.to_string();
@@ -482,12 +544,14 @@ pub fn perturb(input: &str, seed: u64, rate: f64, allowed: &Value) -> (String, V
     };
     if enabled("swap_transition") {
         let initial = remaining;
-        for (term, variants) in [
-            ("however", &["yet", "nevertheless", "nonetheless"][..]),
-            ("therefore", &["thus", "hence"][..]),
-            ("moreover", &["furthermore"][..]),
-            ("for example", &["for instance"][..]),
-            ("in sum", &["overall", "in short"][..]),
+        // The flag marks terms that are transitions only when a comma follows:
+        // "however long it takes" and "in sum total" are not.
+        for (term, variants, needs_comma) in [
+            ("however", &["yet", "nevertheless", "nonetheless"][..], true),
+            ("therefore", &["thus", "hence"][..], false),
+            ("moreover", &["furthermore"][..], false),
+            ("for example", &["for instance"][..], false),
+            ("in sum", &["overall", "in short"][..], true),
         ] {
             if remaining == 0 {
                 break;
@@ -495,19 +559,30 @@ pub fn perturb(input: &str, seed: u64, rate: f64, allowed: &Value) -> (String, V
             let re = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(term))).unwrap();
             let mut positions: Vec<_> = re
                 .find_iter(&output)
+                .filter(|m| !needs_comma || output[m.end()..].starts_with(','))
                 .map(|m| (m.start(), m.end()))
                 .collect();
             rng.shuffle(&mut positions);
             let mut edits: Vec<_> = positions
                 .into_iter()
                 .take(remaining)
-                .map(|(a, b)| (a, b, variants[rng.below(variants.len())]))
+                .map(|(a, b)| {
+                    // "The plan, yet, failed" is not a sentence.
+                    let parenthetical = output[..a].trim_end().ends_with(',');
+                    let usable = if parenthetical && variants[0] == "yet" {
+                        &variants[1..]
+                    } else {
+                        variants
+                    };
+                    let variant = usable[rng.below(usable.len())];
+                    (a, b, match_case(&output[a..b], variant))
+                })
                 .collect();
             remaining -= edits.len();
             // Edit from right to left so earlier byte offsets remain valid.
             edits.sort_by_key(|e| std::cmp::Reverse(e.0));
             for (a, b, v) in edits {
-                output.replace_range(a..b, v);
+                output.replace_range(a..b, &v);
             }
         }
         if initial > remaining {
@@ -515,23 +590,20 @@ pub fn perturb(input: &str, seed: u64, rate: f64, allowed: &Value) -> (String, V
         }
     }
     if remaining > 0 && enabled("drop_filler") {
-        let re = regex::Regex::new(r"(?i)\b(quite|rather|really|very)\b").unwrap();
-        let mut positions: Vec<_> = re
+        let mut positions: Vec<_> = FILLER_RE
             .find_iter(&output)
             .map(|m| (m.start(), m.end()))
+            .filter(|(a, b)| is_droppable_filler(&output, *a, *b))
             .collect();
         rng.shuffle(&mut positions);
         positions.truncate(remaining);
         positions.sort_by_key(|e| std::cmp::Reverse(e.0));
         for (a, b) in &positions {
+            // The match includes the following space, so none is left doubled.
             output.replace_range(*a..*b, "");
         }
         if !positions.is_empty() {
             ops.push(json!({"op":"drop_filler","count":positions.len()}));
-            output = regex::Regex::new(r"[ \t]{2,}")
-                .unwrap()
-                .replace_all(&output, " ")
-                .into_owned();
         }
     }
     (output, ops)
@@ -572,5 +644,27 @@ mod tests {
             feedback(&o, "Short sentence.", &conf)["deltas"][0]["direction"],
             "increase"
         );
+    }
+
+    #[test]
+    fn perturbation_keeps_grammar_meaning_and_layout() {
+        let all = json!(["swap_transition", "drop_filler"]);
+        // The rate is high enough to edit every eligible position.
+        let edit = |text: &str| perturb(text, 7, 1_000_000.0, &all).0;
+        for unchanged in [
+            "However long it takes, we wait.",
+            "It is not very good, and I would rather go than stay.",
+            "They chose tea rather than coffee after quite a few tries.",
+            "It is a very old house.",
+        ] {
+            assert_eq!(edit(unchanged), unchanged);
+        }
+        assert_eq!(edit("The test was very slow."), "The test was slow.");
+        let swapped = edit("However, it works. The plan, however, failed.");
+        assert!(!swapped.to_lowercase().contains("however"));
+        assert!(swapped.starts_with(['Y', 'N']), "{swapped}");
+        assert!(!swapped.contains(", yet,"), "{swapped}");
+        let layout = "It ran very fast.\n\n    indented  text\n- item\n    - nested";
+        assert_eq!(edit(layout), layout.replace("very ", ""));
     }
 }
