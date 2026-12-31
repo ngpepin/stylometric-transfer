@@ -561,6 +561,7 @@ fn spelling_replacement(
         out
     };
     // Context-specific decisions take precedence over general variant mappings.
+    let mut undecided = false;
     for rule in context_rules {
         if !rule.variants.contains(&lower) {
             continue;
@@ -569,6 +570,7 @@ fn spelling_replacement(
             return None;
         }
         if !rule.apply_any.is_empty() && !context_has(tokens, idx, &rule.apply_any, rule.window) {
+            undecided = true;
             continue;
         }
         if !rule.avoid_any.is_empty() && context_has(tokens, idx, &rule.avoid_any, rule.window) {
@@ -577,6 +579,11 @@ fn spelling_replacement(
         if lower != rule.target.to_lowercase() {
             return Some(with_possessive(&rule.target));
         }
+        return None;
+    }
+    // Without its context the word stays: the general mapping would turn every
+    // "check" into a "cheque".
+    if undecided {
         return None;
     }
     if let Some(target) = direct_map.get(&lower).or_else(|| suffix_map.get(&lower)) {
@@ -671,4 +678,26 @@ pub fn enforce_local_spelling(text: &str, locale: &str, rules: &SpellingRules) -
     }
     out.push_str(&text[last..]);
     (out, replacements)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Python version gives the same results.
+    #[test]
+    fn a_word_with_two_meanings_changes_only_in_its_context() {
+        let rules = SpellingRules::from_json(&crate::resources::SPELLING_RULES);
+        for (locale, text, expected) in [
+            ("canadian", "The check misses some changes. A practical check is to swap them.", "The check misses some changes. A practical check is to swap them."),
+            ("canadian", "He paid by check at the bank.", "He paid by cheque at the bank."),
+            ("canadian", "He read the gas meter.", "He read the gas meter."),
+            ("canadian", "It is one meter wide and its colour is gray.", "It is one metre wide and its colour is grey."),
+            ("canadian", "A pole with a length of one meter.", "A pole with a length of one metre."),
+            ("british", "They tire of it. The car has a flat tire.", "They tyre of it. The car has a flat tyre."),
+            ("british", "They tire of it.", "They tire of it."),
+        ] {
+            assert_eq!(enforce_local_spelling(text, locale, &rules).0, expected, "{locale}");
+        }
+    }
 }

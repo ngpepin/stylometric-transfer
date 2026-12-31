@@ -16,8 +16,8 @@ class LLMConfig {
   +api_key: string
   +base_url: string
   +model: string
-  +max_tokens: int
-  +max_prompt_tokens: int
+  +max_tokens: int or "auto"
+  +max_prompt_tokens: int or "auto"
   +temperature: float
   +timeout_seconds: int
   +max_retries: int
@@ -147,7 +147,9 @@ endif
 :Mask HTML, math, entities, inline code;
 :If non-fiction, mask multi-word quoted passages;
 :Mask blockquotes, references, footnotes, citations;
- :Compute variance-aware chunk size (optional; based on baseline);
+ :Ask the provider for the limits of the model ("auto" settings);
+ :Compute chunk budget from prompt, answer, context and time limits;
+ :Apply optional cap (variance-aware);
  :Choose chunk split strategy (word/sentence/paragraph; fallback to sentence/word if oversized);
  :Enforce minimum chunks when perturbations are enabled (optional);
  :If chunk-summary chaining enabled, carry forward rolling summary (~N words);
@@ -235,7 +237,8 @@ AF -> AF : strip humanization_baseline and style_profile from fingerprint payloa
 AF -> FS : read input.md
 AF -> AF : detect fiction vs non-fiction
 AF -> AF : mask non-voice blocks & placeholders
-AF -> AF : compute variance-aware chunk sizing (optional)
+AF -> LLM : ask for context and output limits ("auto" settings)
+AF -> AF : compute chunk budget from the limits (whole document if it fits)
 AF -> AF : compute input measurements
 note right of AF : Measurements use shared utils\n(words/splits/histograms)
 AF -> AF : compute input humanization metrics (optional)

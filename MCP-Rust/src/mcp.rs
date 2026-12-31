@@ -625,7 +625,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let deadline = std::time::Instant::now() + Duration::from_secs(15);
             let mut models = Vec::new();
-            for _ in 0..6 {
+            for _ in 0..4 {
                 let mut stream = loop {
                     match listener.accept() {
                         Ok((stream, _)) => break stream,
@@ -657,10 +657,10 @@ mod tests {
             }
             models
         });
-        let mut cfg = LlmConfig { model:"base".into(), base_url:format!("http://{address}"), max_retries:0, timeout_seconds:5, roster_enabled:Some(false), ..Default::default() };
+        let mut cfg = LlmConfig { model:"base".into(), base_url:format!("http://{address}"), max_retries:0, timeout_seconds:60, roster_enabled:Some(false), ..Default::default() };
         cfg.providers = ["a", "b"].iter().map(|model| LlmConfig { model:(*model).into(), ..cfg.clone() }).collect();
         let mut args = json!({"markdown":format!("{}\n\n{}", "alpha ".repeat(400), "beta ".repeat(400)),"fingerprint":{},"fiction":false,"max_retries":0});
-        for (id, expected, enabled) in [(1,json!(["base","base"]),false),(2,json!(["b","a"]),true),(3,json!(["base","base"]),false)] {
+        for (id, expected, enabled) in [(1,json!(["base"]),false),(2,json!(["b","a"]),true),(3,json!(["base"]),false)] {
             if id == 2 { args["roster"] = json!(["b","a"]); }
             if id == 3 { args.as_object_mut().unwrap().remove("roster"); }
             let response = handle_request(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"apply","arguments":args}}), &cfg).unwrap();
@@ -669,7 +669,7 @@ mod tests {
             assert_eq!(result["roster_enabled"], enabled);
             assert_eq!(result["chunk_models"], expected);
         }
-        assert_eq!(server.join().unwrap(), ["base","base","b","a","base","base"]);
+        assert_eq!(server.join().unwrap(), ["base","b","a","base"]);
     }
 
     #[test]

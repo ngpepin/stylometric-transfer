@@ -154,6 +154,10 @@ Avoid ambiguous terms like “clone” in public documentation.
   - Never read, store or print the sign-in itself, and keep API-key variables out of the command's environment
   - Errors carry a `kind`; only `temporary` ones are retried unchanged
 
+- `model_limits.py`
+  - Context and output limits of a model, asked from its server once per run, and the largest piece of text that can be rewritten in one go. `MCP-Rust/src/limits.rs` is the Rust counterpart (the budget is in `apply.rs`): change both together
+  - Send these requests only to the configured provider, and never trust a trained maximum (`n_ctx_train`) as the running context
+
 - `prompts.json`
   - Externalized prompt templates used by both Python entry points
   - Located next to the Python scripts; loaded at runtime
@@ -164,7 +168,7 @@ Avoid ambiguous terms like “clone” in public documentation.
   - `read_llm_settings` checks that the provider's required settings are present and no longer hold placeholder text. It raises `SettingsError`, which names the setting and the file but never a value
   - OpenAI‑compatible, or `"provider": "claude_code"` for the user's Claude plan (no key or endpoint)
   - `local_server` (Rust version only) loads a local model on demand after a check of the free GPU memory; see [MCP-Rust/AGENTS.md](MCP-Rust/AGENTS.md)
-  - `max_prompt_tokens` controls chunking for large prompts (defaults to `max_tokens`)
+  - `max_prompt_tokens` and `max_tokens` take a number or `"auto"`; a missing `max_prompt_tokens` counts as `"auto"`, which falls back to `max_tokens` when the provider reports no limits
   - `max_retries` / `backoff_*` control exponential backoff on transient LLM failures (transport-level retries per HTTP call)
   - Optional `lexicon_hints.json` can be used to inject preferred/avoided phrases into fingerprinting
 - `config.llm.roster.json` and `config.llm.roster.private.json`
@@ -185,12 +189,12 @@ Avoid ambiguous terms like “clone” in public documentation.
   - Includes humanization metric weights for the aggregate 0–100 score
   - Includes corpus-derived humanization baseline settings (rolling windows embedded in fingerprints for auditability; stripped from what the LLM sees during rewriting)
   - Includes humanization controller overlays (per-chunk target variation derived from baseline)
-  - Includes chunking caps (max input tokens per chunk), split strategy (`chunk_split_on`), and rolling chunk summaries for semantic continuity
+  - Includes an optional cap on input tokens per chunk (`null` by default: the limits of the model decide), the slowest expected model speed, split strategy (`chunk_split_on`), and rolling chunk summaries for semantic continuity
   - Includes perplexity presets (`perplexity_level` + per-level profile overrides) that tune bounded variability, chunking knobs, and LLM temperature multiplier
-  - Includes minimum chunk counts when perturbations are enabled (a target: extra cuts are made only between paragraphs)
+  - Includes minimum chunk counts when perturbations are enabled (1 by default, higher in the `low` to `extreme` presets; a target: extra cuts are made only between paragraphs)
   - Chunks are slices of the document that keep the whitespace in front of them: `"".join(chunks)` must give the document back. `unwrap_chunk` takes that whitespace and shared indentation off before the LLM call, `rewrap_chunk` puts it back
   - Includes chunk-recovery split controls when the LLM repeatedly returns invalid output
-  - Includes variance-aware chunk sizing (smaller chunks for higher-variance styles)
+  - Includes variance-aware chunk sizing (a smaller cap for higher-variance styles)
   - Includes lexical signal limits (rare word list size)
   - Includes lexical avoidance limits (rare word list size)
   - Includes controls normalization (rewrite-policy de-dup + priority-order filtering)

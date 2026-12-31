@@ -51,7 +51,7 @@
         "range_pct": 0.15
       },
       "chunking": {
-        "min_chunks_when_perturbing": 2
+        "min_chunks_when_perturbing": 1
       },
       "llm": {
         "temperature_multiplier": 1
@@ -268,13 +268,14 @@
     "quoted_ratio_force": 0.08
   },
   "chunking": {
-    "max_input_tokens": 10000,
+    "max_input_tokens": null,
+    "min_tokens_per_second": 25,
     "chunk_split_on": "sentence",
     "chunk_summary": {
       "enabled": true,
       "summary_words": 50
     },
-    "min_chunks_when_perturbing": 2,
+    "min_chunks_when_perturbing": 1,
     "recovery_split_max_depth": 2,
     "recovery_split_min_chars": 800,
     "variance_aware": {

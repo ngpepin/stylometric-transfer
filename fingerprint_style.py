@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import claude_code_llm
+import model_limits
 import style_profile
 from utils import (
     approx_rate_per_1000_words,
@@ -2756,6 +2757,10 @@ class LLMConfig:
     reasoning_effort: Optional[str] = None
     provider: str = claude_code_llm.OPENAI_COMPATIBLE
     claude_command: str = ""
+    # Take these two limits from the model where its server reports them (model_limits.py).
+    auto_prompt: bool = False
+    auto_output: bool = False
+    context: Optional[int] = None
 
     def __post_init__(self) -> None:
         self.base_url = self.base_url.rstrip("/")
@@ -2772,7 +2777,6 @@ def ensure_author(metadata: Dict[str, Any], given_name: Optional[str], fallback:
 def load_config(path: Path) -> LLMConfig:
     # Load API configuration and apply defaults.
     data = read_llm_settings(path)
-    max_tokens = int(data.get("max_tokens", 6000))
     think_value = data.get("think")
     if isinstance(think_value, str):
         normalized = think_value.strip().lower()
@@ -2783,11 +2787,10 @@ def load_config(path: Path) -> LLMConfig:
     return LLMConfig(
         **claude_code_llm.connection_settings(data),
         model=data["model"],
-        max_tokens=max_tokens,
+        **model_limits.limit_settings(data),
         temperature=float(data.get("temperature", 0.2)),
         timeout_seconds=int(data.get("timeout_seconds", 300)),
         extra_headers=dict(data.get("extra_headers", {})),
-        max_prompt_tokens=int(data.get("max_prompt_tokens", max_tokens)),
         max_retries=int(data.get("max_retries", 6)),
         backoff_base_seconds=float(data.get("backoff_base_seconds", 2.0)),
         backoff_max_seconds=float(data.get("backoff_max_seconds", 20.0)),
@@ -2807,7 +2810,7 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
     payload = {
         "model": cfg.model,
         "messages": messages,
-        "max_tokens": cfg.max_tokens,
+        "max_tokens": model_limits.answer_limit(cfg, estimate_tokens_for_messages(messages)),
         "temperature": cfg.temperature
     }
     if cfg.think is not None:
@@ -2817,6 +2820,7 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
     elif cfg.think and not cfg.reasoning_effort and ":11434/" in cfg.base_url:
         payload["reasoning_effort"] = "high"
     last_err: Exception | None = None
+    timeouts = 0
     for attempt in range(cfg.max_retries + 1):
         try:
             if cfg.provider == claude_code_llm.CLAUDE_CODE:
@@ -2844,7 +2848,9 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
             if not claude_code_llm.is_retryable(exc):
                 raise
             last_err = exc
-            if attempt >= cfg.max_retries:
+            timeouts += isinstance(exc, requests.exceptions.Timeout) or getattr(exc, "kind", None) == claude_code_llm.TIMED_OUT
+            # Waiting that long once more is worthwhile only once: a smaller request is better.
+            if attempt >= cfg.max_retries or timeouts > 1:
                 break
             backoff = min(cfg.backoff_max_seconds, cfg.backoff_base_seconds * (2 ** attempt))
             jitter = random.uniform(0, backoff * 0.2)
@@ -2856,7 +2862,7 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
                 file=sys.stderr
             )
             time.sleep(sleep_s)
-    raise RuntimeError(f"LLM call failed after {cfg.max_retries + 1} attempts: {last_err}")
+    raise RuntimeError(f"LLM call failed after {attempt + 1} attempts: {last_err}")
 
 
 # ----------------------------
@@ -3503,6 +3509,7 @@ def main() -> int:
     if args.max_prompt_tokens is not None and cfg is not None:
         # Allow CLI override for chunking threshold.
         cfg.max_prompt_tokens = args.max_prompt_tokens
+        cfg.auto_prompt = False
 
     if not args.archive.exists():
         print(f"Archive not found: {args.archive}", file=sys.stderr)
@@ -3736,6 +3743,7 @@ def main() -> int:
         vprint("Selecting representative excerpts...")
         excerpts = pick_representative_excerpts(filtered_files_and_texts, max_total_chars=args.excerpt_char_budget)
 
+        cfg = model_limits.resolve(cfg, 0)
         vprint("Calling LLM to synthesize fingerprint...")
         messages = build_fingerprint_prompt(measurements, excerpts, cfg, prompts, lexicon_hints)
         prompt_tokens = estimate_tokens_for_messages(messages)

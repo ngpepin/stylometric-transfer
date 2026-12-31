@@ -422,17 +422,15 @@ The mechanism is intentionally conservative. It aims to reduce obvious templatin
 
 #### 2.5.5 Chunk sizing and variance-aware splitting
 
-Chunking is computed before any LLM call, so the chunk count is deterministic and fully known. Let $T_{\text{max}}$ be the model’s maximum prompt token budget, and $T_{\text{base}}$ the prompt overhead (system, scaffold, fingerprint). The base budget is:
+Chunking is computed before any LLM call, so the chunk count is deterministic and fully known. A document that fits the limits of the model is rewritten in one go. Let $T_{\text{max}}$ be the maximum prompt token budget, $T_{\text{base}}$ the prompt overhead (system, scaffold, fingerprint), $T_{\text{out}}$ the maximum length of an answer, $T_{\text{ctx}}$ the context that prompt and answer share, $t$ the request timeout and $r$ the slowest speed to expect from the model, in source tokens per second. The budget is:
 
-$$T_{\text{in}} = \max(400, T_{\text{max}} - T_{\text{base}}).$$
+$$T_{\text{in}} = \max\left(400, \min\left(T_{\text{max}} - T_{\text{base}},\ \tfrac{1}{2} T_{\text{out}},\ \tfrac{1}{3}(T_{\text{ctx}} - T_{\text{base}}),\ \max(1000, r\,t)\right)\right).$$
 
-If a tunable cap $T_{\text{cap}}$ is set, then:
+The factor of one half reflects that an answer, with the model's reasoning and the report around the text, took about 1.6 times the estimated tokens of its source. $T_{\text{max}}$, $T_{\text{out}}$ and $T_{\text{ctx}}$ are read from the provider where it reports them, unless the user has set lower numbers. The Rust version also keeps a reserve of a tenth of $T_{\text{max}}$.
 
-$$T_{\text{in}} = \min(T_{\text{in}}, T_{\text{cap}}).$$
+If a tunable cap $T_{\text{cap}}$ is set, it is scaled by a factor $f \in [f_{\min}, f_{\max}]$ from baseline variability when variance-aware chunking is enabled ($f = 1$ otherwise):
 
-When variance-aware chunking is enabled, a scaling factor $f \in [f_{\min}, f_{\max}]$ from baseline variability is applied:
-
-$$T_{\text{in}} = \max(200, \lfloor f \cdot T_{\text{in}} \rfloor).$$
+$$T_{\text{in}} = \min\left(T_{\text{in}}, \max(200, \lfloor f \cdot T_{\text{cap}} \rfloor)\right).$$
 
 A rough character budget follows $C_{\text{max}} \approx 4 \cdot T_{\text{in}}$.
 
@@ -441,11 +439,13 @@ The two main objectives of chunking are:
 1) **Reliability:** stay well below the endpoint’s practical limits (timeouts, rate limits, response truncation).
 2) **Coherence:** keep enough local context so the LLM can preserve meaning and Markdown structure without over-summarizing.
 
-Smaller chunks improve reliability (especially on unstable endpoints) but can increase total runtime and the risk of compression artifacts at boundaries. Larger chunks improve coherence but may cause timeouts and make retries more costly.
+Smaller chunks improve reliability (especially on unstable endpoints) but can increase total runtime and the risk of compression artifacts at boundaries. Larger chunks avoid boundaries but may cause timeouts and make retries more costly; a chunk whose answers cannot be used is therefore split and tried again.
+
+In a small test, a 5,600-word text was rewritten twice each with one, three and eleven chunks, and a language model that did not know the setting compared every result with the source, section by section. It found no major change of meaning in any rewrite, and on average 2.5, 7 and 2.5 minor ones per run. The two runs with three chunks alone found 4 and 10, a larger difference than that between the settings, so the test shows no clear effect of chunking on meaning. The cost differs clearly: about 41,000, 95,000 and 311,000 input tokens per run, because every chunk repeats the fingerprint and instructions.
 
 **Split strategy.** The tunable `chunk_split_on` selects the main unit: paragraph, sentence, or word. If a paragraph exceeds $C_{\text{max}}$, the algorithm falls back to sentence splitting for that paragraph; if a single sentence still exceeds the limit, it falls back to word splitting for that sentence. Bullet and numbered list lines are treated as sentence units even without terminal punctuation. This avoids oversize chunks while preserving the highest-level structure possible.
 
-**Perturbation guardrail.** When perturbations are enabled (controller overlay or stochastic variance), the system enforces a minimum chunk count $K_{\min}$ so variability has room to appear; the largest chunks are split until $K_{\min}$ is reached or no further cut is possible. These extra cuts are made only between paragraphs, so $K_{\min}$ is a target rather than a guarantee.
+**Perturbation guardrail.** When perturbations are enabled (controller overlay or stochastic variance), the system can enforce a minimum chunk count $K_{\min}$ (1 in the `default` preset, 3 to 5 in the others) so variability has room to appear; the largest chunks are split until $K_{\min}$ is reached or no further cut is possible. These extra cuts are made only between paragraphs, so $K_{\min}$ is a target rather than a guarantee.
 
 **Rolling summary for semantic continuity (optional).** When enabled, each chunk requests a brief summary of about $S$ words (for example, $S = 25$). The summary is not included in the final output; it is carried forward as a compact semantic thread for the next chunk. The next chunk receives both the prior summary and the new text, then produces a refreshed summary of the combined material. This creates a lightweight semantic memory across chunks without using much token budget. The token budget includes the fixed summary length as part of prompt overhead:
 
@@ -453,7 +453,7 @@ $$T_{\text{base}} = T_{\text{system}} + T_{\text{fingerprint}} + T_{\text{summar
 
 where $\alpha$ converts words to tokens (about 1–1.3 for plain English).
 
-**Worked example.** Suppose $T_{\text{max}} = 16000$ and the fingerprint plus prompt overhead is $T_{\text{base}} = 9000$. Then $T_{\text{in}} = \max(400, 7000) = 7000$. If `chunking.max_input_tokens=6000`, then $T_{\text{in}} = 6000$ and $C_{\text{max}} \approx 24000$ characters. If variance-aware scaling gives $f = 0.85$, then $T_{\text{in}} = \lfloor 0.85 \cdot 6000 \rfloor = 5100$ tokens ($C_{\text{max}} \approx 20400$ characters). At that point, the number of chunks depends entirely on how much text fits under $C_{\text{max}}$, plus any minimum-chunk enforcement for perturbations.
+**Worked example.** Suppose a model has a context of $T_{\text{ctx}} = 65536$ tokens, of which $T_{\text{out}} = 16000$ are for the answer, so that $T_{\text{max}} = 49536$. With $T_{\text{base}} = 9000$, $t = 600$ s and $r = 25$, the four limits are 40536, 8000, 18845 and 15000, so $T_{\text{in}} = 8000$ and $C_{\text{max}} \approx 32000$ characters. If `chunking.max_input_tokens=6000` and variance-aware scaling gives $f = 0.85$, then $T_{\text{in}} = \lfloor 0.85 \cdot 6000 \rfloor = 5100$ tokens ($C_{\text{max}} \approx 20400$ characters). At that point, the number of chunks depends entirely on how much text fits under $C_{\text{max}}$, plus any minimum-chunk enforcement for perturbations.
 
 After rewriting, the system emits the input and output metric profiles (with the aggregate score) for rapid inspection and regression analysis.
 
@@ -2599,7 +2599,7 @@ The tunables in `config.tunables.json` control the deterministic parts of the sy
             "chunking": {
               "type": "object",
               "properties": {
-                "max_input_tokens": { "type": "integer", "minimum": 200 },
+                "max_input_tokens": { "type": ["integer", "null"], "minimum": 200 },
                 "min_chunks_when_perturbing": { "type": "integer", "minimum": 1 }
               },
               "additionalProperties": false
@@ -2635,7 +2635,7 @@ The tunables in `config.tunables.json` control the deterministic parts of the sy
             "chunking": {
               "type": "object",
               "properties": {
-                "max_input_tokens": { "type": "integer", "minimum": 200 },
+                "max_input_tokens": { "type": ["integer", "null"], "minimum": 200 },
                 "min_chunks_when_perturbing": { "type": "integer", "minimum": 1 }
               },
               "additionalProperties": false
@@ -2671,7 +2671,7 @@ The tunables in `config.tunables.json` control the deterministic parts of the sy
             "chunking": {
               "type": "object",
               "properties": {
-                "max_input_tokens": { "type": "integer", "minimum": 200 },
+                "max_input_tokens": { "type": ["integer", "null"], "minimum": 200 },
                 "min_chunks_when_perturbing": { "type": "integer", "minimum": 1 }
               },
               "additionalProperties": false
@@ -2707,7 +2707,7 @@ The tunables in `config.tunables.json` control the deterministic parts of the sy
             "chunking": {
               "type": "object",
               "properties": {
-                "max_input_tokens": { "type": "integer", "minimum": 200 },
+                "max_input_tokens": { "type": ["integer", "null"], "minimum": 200 },
                 "min_chunks_when_perturbing": { "type": "integer", "minimum": 1 }
               },
               "additionalProperties": false
@@ -2743,7 +2743,7 @@ The tunables in `config.tunables.json` control the deterministic parts of the sy
             "chunking": {
               "type": "object",
               "properties": {
-                "max_input_tokens": { "type": "integer", "minimum": 200 },
+                "max_input_tokens": { "type": ["integer", "null"], "minimum": 200 },
                 "min_chunks_when_perturbing": { "type": "integer", "minimum": 1 }
               },
               "additionalProperties": false
@@ -2866,7 +2866,8 @@ The tunables in `config.tunables.json` control the deterministic parts of the sy
     "chunking": {
       "type": "object",
       "properties": {
-        "max_input_tokens": { "type": "integer", "minimum": 200 },
+        "max_input_tokens": { "type": ["integer", "null"], "minimum": 200 },
+        "min_tokens_per_second": { "type": "number", "exclusiveMinimum": 0 },
         "chunk_split_on": { "type": "string", "enum": ["word", "sentence", "paragraph"] },
         "chunk_summary": {
           "type": "object",
@@ -3037,7 +3038,8 @@ Humanization guidelines are adapted from the humanizer skill in softaworks/agent
 - `humanization_controller.*`: Quantiles, band width, allowed metrics and feedback limits for the per-chunk overlays of Section 2.5.3. `max_feedback_retries` limits how many style retries include this feedback; it does not add retries.
 - `lexical_signals.rare_words_limit`: Maximum number of rare words included in `measurements.lexical_signals.rare_words`.
 - `lexical_avoidance.rare_words_limit`: Maximum number of rare words included in `measurements.lexical_avoidance.rare_words`.
-- `chunking.max_input_tokens`: Hard cap on input tokens per chunk (after prompt overhead). Lower values increase chunk count but reduce per-request latency and timeouts.
+- `chunking.max_input_tokens`: Optional cap on input tokens per chunk (after prompt overhead); `null` leaves the size to the limits of the model. Lower values increase chunk count but reduce per-request latency and timeouts.
+- `chunking.min_tokens_per_second`: The slowest speed $r$ to expect from the model, in source tokens per second (Section 2.5.5).
 - `chunking.chunk_split_on`: Primary chunking unit (`word`, `sentence`, or `paragraph`). If a paragraph exceeds the budget, it falls back to sentence splitting for that chunk; if a sentence is still oversized, it falls back to word splitting for that chunk. Bullet or numbered list lines are treated as sentence units.
 - `chunking.chunk_summary.enabled`: When true, each chunk requests a short rolling summary (not included in the final output) and passes it to the next chunk for semantic continuity.
 - `chunking.chunk_summary.summary_words`: Target word count for the rolling summary (50 in the supplied configuration). Keep small to minimize token overhead.

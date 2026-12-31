@@ -100,7 +100,7 @@
             "chunking": {
               "type": "object",
               "properties": {
-                "max_input_tokens": { "type": "integer", "minimum": 200 },
+                "max_input_tokens": { "type": ["integer", "null"], "minimum": 200 },
                 "min_chunks_when_perturbing": { "type": "integer", "minimum": 1 }
               },
               "additionalProperties": false
@@ -136,7 +136,7 @@
             "chunking": {
               "type": "object",
               "properties": {
-                "max_input_tokens": { "type": "integer", "minimum": 200 },
+                "max_input_tokens": { "type": ["integer", "null"], "minimum": 200 },
                 "min_chunks_when_perturbing": { "type": "integer", "minimum": 1 }
               },
               "additionalProperties": false
@@ -172,7 +172,7 @@
             "chunking": {
               "type": "object",
               "properties": {
-                "max_input_tokens": { "type": "integer", "minimum": 200 },
+                "max_input_tokens": { "type": ["integer", "null"], "minimum": 200 },
                 "min_chunks_when_perturbing": { "type": "integer", "minimum": 1 }
               },
               "additionalProperties": false
@@ -208,7 +208,7 @@
             "chunking": {
               "type": "object",
               "properties": {
-                "max_input_tokens": { "type": "integer", "minimum": 200 },
+                "max_input_tokens": { "type": ["integer", "null"], "minimum": 200 },
                 "min_chunks_when_perturbing": { "type": "integer", "minimum": 1 }
               },
               "additionalProperties": false
@@ -244,7 +244,7 @@
             "chunking": {
               "type": "object",
               "properties": {
-                "max_input_tokens": { "type": "integer", "minimum": 200 },
+                "max_input_tokens": { "type": ["integer", "null"], "minimum": 200 },
                 "min_chunks_when_perturbing": { "type": "integer", "minimum": 1 }
               },
               "additionalProperties": false
@@ -367,7 +367,8 @@
     "chunking": {
       "type": "object",
       "properties": {
-        "max_input_tokens": { "type": "integer", "minimum": 200 },
+        "max_input_tokens": { "type": ["integer", "null"], "minimum": 200 },
+        "min_tokens_per_second": { "type": "number", "exclusiveMinimum": 0 },
         "chunk_split_on": { "type": "string", "enum": ["word", "sentence", "paragraph"] },
         "chunk_summary": {
           "type": "object",

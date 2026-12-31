@@ -32,6 +32,9 @@ pub fn is_permanent_error(error: &str) -> bool {
             .is_some_and(|status| status >= 400 && !is_retryable_status(status))
 }
 
+/// The word that leaves a limit to the model.
+const AUTO: &str = "auto";
+
 /// How requests reach the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Provider {
@@ -74,6 +77,11 @@ pub struct LlmConfig {
     pub timeout_seconds: u64,
     /// Estimated input-token budget used by fingerprint synthesis and merging.
     pub max_prompt_tokens: u64,
+    /// Take these two limits from the model where its server reports them (`limits.rs`).
+    pub auto_prompt: bool,
+    pub auto_output: bool,
+    /// The model's context window, once known: prompt and answer together.
+    pub context: Option<u64>,
     /// Additional transport attempts after the initial request.
     pub max_retries: u32,
     pub backoff_base_seconds: f64,
@@ -106,6 +114,9 @@ impl Default for LlmConfig {
             temperature: 0.2,
             timeout_seconds: 300,
             max_prompt_tokens: 6000,
+            auto_prompt: false,
+            auto_output: false,
+            context: None,
             max_retries: 6,
             backoff_base_seconds: 2.0,
             backoff_max_seconds: 20.0,
@@ -217,13 +228,18 @@ impl LlmConfig {
         if let Some(v) = data.get("model").and_then(Value::as_str) {
             cfg.model = v.to_string();
         }
-        if let Some(v) = data.get("max_tokens").and_then(Value::as_u64) {
-            cfg.max_tokens = v;
-            cfg.max_prompt_tokens = v;
-        }
-        if let Some(v) = data.get("max_prompt_tokens").and_then(Value::as_u64) {
-            cfg.max_prompt_tokens = v;
-        }
+        let limit = |key: &str| match data.get(key) {
+            Some(Value::String(word)) if word.trim().eq_ignore_ascii_case(AUTO) => Ok((None, true)),
+            Some(Value::String(_)) => Err(format!("{key} must be a number or \"{AUTO}\"")),
+            value => Ok((value.and_then(Value::as_u64), false)),
+        };
+        let (output, auto_output) = limit("max_tokens")?;
+        cfg.max_tokens = output.unwrap_or(cfg.max_tokens);
+        cfg.auto_output = auto_output;
+        // Without a number of its own, the prompt gets what the model can take.
+        let (prompt, _) = limit("max_prompt_tokens")?;
+        cfg.max_prompt_tokens = prompt.unwrap_or(cfg.max_tokens);
+        cfg.auto_prompt = prompt.is_none();
         if let Some(v) = data.get("temperature").and_then(Value::as_f64) {
             cfg.temperature = v;
         }
@@ -335,7 +351,7 @@ impl LlmConfig {
         let mut result = Vec::new();
         // Begin with inherited connection settings, then overlay each roster entry.
         for (index, entry) in entries.iter().enumerate() {
-            let mut data = json!({"provider":self.provider.name(),"claude_command":self.claude_command,"api_key":self.api_key,"base_url":self.base_url,"model":self.model,"max_tokens":self.max_tokens,"max_prompt_tokens":self.max_prompt_tokens,"temperature":self.temperature,"timeout_seconds":self.timeout_seconds,"max_retries":self.max_retries,"backoff_base_seconds":self.backoff_base_seconds,"backoff_max_seconds":self.backoff_max_seconds,"think":self.think,"reasoning_effort":self.reasoning_effort,"local_server":self.local_server.as_ref().map(|server| server.to_json()),"extra_headers":self.extra_headers.iter().cloned().collect::<std::collections::BTreeMap<_,_>>()});
+            let mut data = json!({"provider":self.provider.name(),"claude_command":self.claude_command,"api_key":self.api_key,"base_url":self.base_url,"model":self.model,"max_tokens":if self.auto_output { json!(AUTO) } else { json!(self.max_tokens) },"max_prompt_tokens":if self.auto_prompt { json!(AUTO) } else { json!(self.max_prompt_tokens) },"temperature":self.temperature,"timeout_seconds":self.timeout_seconds,"max_retries":self.max_retries,"backoff_base_seconds":self.backoff_base_seconds,"backoff_max_seconds":self.backoff_max_seconds,"think":self.think,"reasoning_effort":self.reasoning_effort,"local_server":self.local_server.as_ref().map(|server| server.to_json()),"extra_headers":self.extra_headers.iter().cloned().collect::<std::collections::BTreeMap<_,_>>()});
             if let Some(model) = entry.as_str() {
                 data["model"] = json!(model);
             } else if let Some(overrides) = entry.as_object() {
@@ -374,7 +390,8 @@ impl LlmConfig {
                 "timeout_seconds",
                 "max_retries",
             ] {
-                if data[key].as_u64().is_none() {
+                let automatic = key.ends_with("_tokens") && data[key] == AUTO;
+                if data[key].as_u64().is_none() && !automatic {
                     return Err(format!("invalid roster numeric field: {key}"));
                 }
             }
@@ -446,6 +463,9 @@ impl Message {
     }
 }
 
+/// Prefix of errors for answers that did not arrive in time.
+pub const TIMED_OUT: &str = "LLM gave no complete answer within timeout_seconds";
+
 /// Successful completion: content plus optional usage payload.
 #[derive(Debug, Clone)]
 pub struct Completion {
@@ -506,6 +526,28 @@ fn agent_for(timeout_seconds: u64) -> ureq::Agent {
             .build()
             .into()
     }).clone()
+}
+
+/// Add the operator's headers to a request.
+fn with_credentials<B>(mut request: ureq::RequestBuilder<B>, cfg: &LlmConfig) -> ureq::RequestBuilder<B> {
+    // An operator-supplied Authorization header replaces the bearer token, and
+    // servers without authentication receive no empty credential.
+    if !cfg.api_key.trim().is_empty() && !cfg.extra_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("authorization")) {
+        request = request.header("Authorization", &format!("Bearer {}", cfg.api_key));
+    }
+    for (name, value) in &cfg.extra_headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    request
+}
+
+/// Ask the provider's server for a JSON document; any failure means that it has none.
+pub fn get_json(cfg: &LlmConfig, url: &str) -> Option<Value> {
+    let mut response = with_credentials(agent_for(10).get(url), cfg).call().ok()?;
+    if response.status().as_u16() != 200 {
+        return None;
+    }
+    response.body_mut().read_json().ok()
 }
 
 /// Validate configuration invariants at startup rather than at first request.
@@ -649,11 +691,15 @@ pub fn chat_completions_budgeted(
     if estimated_tokens as u64 > cfg.max_prompt_tokens {
         return Err(format!("{PROMPT_TOO_LARGE}: estimated {estimated_tokens}, limit {}", cfg.max_prompt_tokens));
     }
+    // Some servers refuse a request whose prompt and answer could exceed the context.
+    let max_tokens = cfg.context.map_or(cfg.max_tokens, |context| {
+        cfg.max_tokens.min(context.saturating_sub(estimated_tokens as u64 * 11 / 10).max(256))
+    });
     let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let mut payload = json!({
         "model": cfg.model,
         "messages": messages.iter().map(|m| m.to_json()).collect::<Vec<_>>(),
-        "max_tokens": cfg.max_tokens,
+        "max_tokens": max_tokens,
         "temperature": temperature.unwrap_or(cfg.temperature),
     });
     if let Some(think) = cfg.think {
@@ -677,11 +723,8 @@ pub fn chat_completions_budgeted(
     // before performing network I/O.
     let agent = agent_for(cfg.timeout_seconds);
 
-    // An operator-supplied Authorization header replaces the bearer token, and
-    // servers without authentication receive no empty credential.
-    let send_key = !cfg.api_key.trim().is_empty()
-        && !cfg.extra_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("authorization"));
     let mut last_err = String::from("no attempts made");
+    let mut timed_out = false;
     let mut attempts_made = 0u32;
     for attempt in 0..=cfg.max_retries {
         budget.control.check()?;
@@ -700,13 +743,7 @@ pub fn chat_completions_budgeted(
         } else {
             // Loads the model first if need be, and keeps it loaded until the answer is here.
             let _in_use = crate::local_model::acquire(cfg, &budget.control)?;
-            let mut req = agent.post(&url).header("Content-Type", "application/json");
-            if send_key {
-                req = req.header("Authorization", &format!("Bearer {}", cfg.api_key));
-            }
-            for (k, v) in &cfg.extra_headers {
-                req = req.header(k.as_str(), v.as_str());
-            }
+            let req = with_credentials(agent.post(&url).header("Content-Type", "application/json"), cfg);
             match req.send_json(&payload) {
                 Ok(mut resp) => {
                     let status = resp.status().as_u16();
@@ -779,8 +816,13 @@ pub fn chat_completions_budgeted(
                         }
                     }
                 }
+                Err(ureq::Error::Timeout(_)) => last_err = format!("{TIMED_OUT}={}", cfg.timeout_seconds),
                 Err(e) => last_err = format!("LLM transport error: {}", redact(&e.to_string(), cfg)),
             }
+        }
+        // Waiting that long once more is worthwhile only once: a smaller request is better.
+        if last_err.starts_with(TIMED_OUT) && std::mem::replace(&mut timed_out, true) {
+            return Err(last_err);
         }
         // Cap exponential backoff before adding jitter to stagger repeated requests.
         if attempt < cfg.max_retries {

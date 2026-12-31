@@ -5,7 +5,8 @@
 //! `claude_code_llm.py` implements the same behaviour for the Python tools.
 
 use crate::control::RunControl;
-use crate::llm::{Completion, LlmConfig, Message, OUTPUT_TRUNCATED, PROMPT_TOO_LARGE};
+use crate::limits::Limits;
+use crate::llm::{Completion, LlmConfig, Message, OUTPUT_TRUNCATED, PROMPT_TOO_LARGE, TIMED_OUT};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -218,10 +219,7 @@ pub fn request(
     let deadline = Instant::now() + Duration::from_secs(cfg.timeout_seconds);
     let status = loop {
         let timed_out = || {
-            format!(
-                "Claude Code gave no answer within timeout_seconds={}",
-                cfg.timeout_seconds
-            )
+            format!("{TIMED_OUT}={}", cfg.timeout_seconds)
         };
         let stop = control
             .check()
@@ -246,6 +244,13 @@ pub fn request(
     // Before any check: an unusable answer used tokens as well.
     if let Ok(data) = serde_json::from_str::<Value>(&stdout) {
         crate::usage::record(cfg, main_model(&data).as_deref(), &token_counts(&data));
+        if let Some(model) = main_model(&data) {
+            let limit = |name: &str| data["modelUsage"][&model][name].as_u64().filter(|n| *n > 0);
+            let limits = Limits { context: limit("contextWindow"), output: limit("maxOutputTokens") };
+            if limits != Limits::default() {
+                crate::limits::learn(cfg, limits);
+            }
+        }
     }
     parse_result(&stdout, &text(stderr), status.code(), cfg.max_tokens)
 }

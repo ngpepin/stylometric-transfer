@@ -18,7 +18,7 @@ class LLMConfig {
   +base_url: string
   +model: string
   +max_tokens: int
-  +max_prompt_tokens: int
+  +max_prompt_tokens: int or "auto"
   +temperature: float
   +timeout_seconds: int
   +max_retries: int

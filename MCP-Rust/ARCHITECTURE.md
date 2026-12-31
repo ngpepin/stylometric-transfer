@@ -91,7 +91,8 @@ markdown -> protect::mask_document (front matter, code, images, HTML, math,
         keep passages that clearly read like the author (placeholders)
                                    v
                 resolve request-local provider roster
-                    and effective prompt budget
+          limits::resolve: context and output limits of each model
+                    and effective chunk budget
                                    |
                                    v
                      chunking::split(masked, budget)
@@ -112,7 +113,7 @@ markdown -> protect::mask_document (front matter, code, images, HTML, math,
               rewrite_checks::meaning_changes(chunk, answer) -> sentences to compare
                                    v
    rejected or below the author's threshold: retry with the reason or STYLE_FEEDBACK
-   prompt or answer too large: split the chunk and requeue the parts
+   too large, too slow or no usable answer: split the chunk and requeue the parts
                                    v
          score >= threshold or retries exhausted
                                    v
@@ -141,8 +142,8 @@ Notes:
 - `apply` returns `final_markdown`, `deviations`, `postprocess_changes`, `checks`,
   `compliance`, `style_match_probability`, `chunks`, `perplexity`,
   `chunk_models`, `roster_enabled` and `llm_usage`.
-- Provider assignment is resolved before chunking. The smallest selected provider
-  prompt limit constrains planning; retries and recovery splits retain the
+- Provider assignment is resolved before chunking. The smallest limits of
+  the selected providers constrain planning; retries and recovery splits retain the
   original chunk's provider. Rolling context uses the preceding accepted rewrite.
 - Post-processing runs before restoration to protect masked material. If a rule
  damages a placeholder anyway, that pass is discarded and reported, not the
@@ -295,6 +296,7 @@ selection and retry budgets are request-local.
   a fenced code block and the outermost `{...}` span, then repairs raw control
   characters, invalid escapes and unescaped quotes. If that fails, one LLM repair
   request is made from the shared retry budget.
+- A timeout is repeated once; then a rewrite splits the chunk.
 - `finish_reason: length` marks an answer as truncated. It counts only if its JSON
   is complete and is never repaired, which would pass off a fragment as the whole.
   Rewrites split the chunk, or retry one too small to split; fingerprint and

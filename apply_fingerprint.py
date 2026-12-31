@@ -42,6 +42,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 import requests
 
 import claude_code_llm
+import model_limits
 
 import rewrite_checks
 import style_profile
@@ -154,7 +155,7 @@ DEFAULT_TUNABLES = {
                 "range_pct": 0.15
             },
             "chunking": {
-                "min_chunks_when_perturbing": 2
+                "min_chunks_when_perturbing": 1
             },
             "llm": {
                 "temperature_multiplier": 1.0
@@ -5802,7 +5803,9 @@ class LLMConfig:
         think: Optional[bool] = None,
         reasoning_effort: Optional[str] = None,
         provider: str = claude_code_llm.OPENAI_COMPATIBLE,
-        claude_command: str = ""
+        claude_command: str = "",
+        auto_prompt: bool = False,
+        auto_output: bool = False
     ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
@@ -5819,6 +5822,10 @@ class LLMConfig:
         self.reasoning_effort = reasoning_effort
         self.provider = provider
         self.claude_command = claude_command
+        # Take these two limits from the model where its server reports them (model_limits.py).
+        self.auto_prompt = auto_prompt
+        self.auto_output = auto_output
+        self.context: Optional[int] = None  # the model's context window, once known
         claude_code_llm.validate_settings(self)
 
 def llm_provenance_parameters(cfg: LLMConfig) -> Dict[str, Any]:
@@ -5839,7 +5846,6 @@ def llm_provenance_parameters(cfg: LLMConfig) -> Dict[str, Any]:
 def load_config(path: Path) -> LLMConfig:
     # Load the API config JSON and apply defaults.
     data = read_llm_settings(path)
-    max_tokens = int(data.get("max_tokens", 6000))
     think_value = data.get("think")
     if isinstance(think_value, str):
         normalized = think_value.strip().lower()
@@ -5850,11 +5856,10 @@ def load_config(path: Path) -> LLMConfig:
     return LLMConfig(
         **claude_code_llm.connection_settings(data),
         model=data["model"],
-        max_tokens=max_tokens,
+        **model_limits.limit_settings(data),
         temperature=float(data.get("temperature", 0.2)),
         timeout_seconds=int(data.get("timeout_seconds", 300)),
         extra_headers=dict(data.get("extra_headers", {})),
-        max_prompt_tokens=int(data.get("max_prompt_tokens", max_tokens)),
         max_retries=int(data.get("max_retries", 6)),
         backoff_base_seconds=float(data.get("backoff_base_seconds", 2.0)),
         backoff_max_seconds=float(data.get("backoff_max_seconds", 20.0)),
@@ -5920,8 +5925,7 @@ def load_llm_roster(path: Path, base_cfg: LLMConfig) -> List[LLMConfig]:
         else:
             continue
         try:
-            max_tokens = int(overrides.get("max_tokens", base_cfg.max_tokens))
-            max_prompt_tokens = int(overrides.get("max_prompt_tokens", base_cfg.max_prompt_tokens))
+            limits = model_limits.limit_settings(overrides, base_cfg)
             timeout_seconds = int(overrides.get("timeout_seconds", base_cfg.timeout_seconds))
             max_retries = int(overrides.get("max_retries", base_cfg.max_retries))
             backoff_base_seconds = float(overrides.get("backoff_base_seconds", base_cfg.backoff_base_seconds))
@@ -5968,11 +5972,10 @@ def load_llm_roster(path: Path, base_cfg: LLMConfig) -> List[LLMConfig]:
             LLMConfig(
                 **connection,
                 model=model,
-                max_tokens=max_tokens,
+                **limits,
                 temperature=temperature,
                 timeout_seconds=timeout_seconds,
                 extra_headers=merged_headers,
-                max_prompt_tokens=max_prompt_tokens,
                 max_retries=max_retries,
                 backoff_base_seconds=backoff_base_seconds,
                 backoff_max_seconds=backoff_max_seconds,
@@ -5999,7 +6002,7 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
     payload = {
         "model": cfg.model,
         "messages": messages,
-        "max_tokens": cfg.max_tokens,
+        "max_tokens": model_limits.answer_limit(cfg, estimate_tokens_for_messages(messages)),
         "temperature": cfg.temperature
     }
     if cfg.think is not None:
@@ -6009,6 +6012,7 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
     elif cfg.think and not cfg.reasoning_effort and ":11434/" in cfg.base_url:
         payload["reasoning_effort"] = "high"
     last_err: Exception | None = None
+    timeouts = 0
     for attempt in range(cfg.max_retries + 1):
         try:
             if cfg.provider == claude_code_llm.CLAUDE_CODE:
@@ -6030,7 +6034,9 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
             if not claude_code_llm.is_retryable(exc):
                 raise
             last_err = exc
-            if attempt >= cfg.max_retries:
+            timeouts += isinstance(exc, requests.exceptions.Timeout) or getattr(exc, "kind", None) == claude_code_llm.TIMED_OUT
+            # Waiting that long once more is worthwhile only once: a smaller request is better.
+            if attempt >= cfg.max_retries or timeouts > 1:
                 break
             backoff = min(cfg.backoff_max_seconds, cfg.backoff_base_seconds * (2 ** attempt))
             jitter = random.uniform(0, backoff * 0.2)
@@ -6041,7 +6047,7 @@ def chat_completions(cfg: LLMConfig, messages: List[Dict[str, str]]) -> tuple[st
                 f"retrying in {sleep_s:.1f}s. Error: {exc}"
             )
             time.sleep(sleep_s)
-    raise RuntimeError(f"LLM call failed after {cfg.max_retries + 1} attempts: {last_err}")
+    raise RuntimeError(f"LLM call failed after {attempt + 1} attempts: {last_err}")
 
 JSON_STRING_QUOTE_REPAIR_FIELDS = (
     "final_markdown",
@@ -7165,7 +7171,9 @@ def main() -> int:
                 vprint(f"Humanizer variance seed override (CLI): {variance_seed_override}")
     if args.max_prompt_tokens is not None:
         # Allow CLI override for chunking threshold.
-        cfg.max_prompt_tokens = args.max_prompt_tokens
+        for limited_cfg in [cfg, *roster_cfgs]:
+            limited_cfg.max_prompt_tokens = args.max_prompt_tokens
+            limited_cfg.auto_prompt = False
     max_voice_retries = args.max_style_retries
     threshold_from_command_line = args.style_retry_threshold is not None
     if not threshold_from_command_line:
@@ -8253,7 +8261,6 @@ def main() -> int:
 
     summary_enabled = False
     summary_words = 25
-    max_input_tokens = 0
     min_chunks_when_perturbing = 1
     chunk_split_on = "sentence"
     perturbations_active = False
@@ -8269,7 +8276,6 @@ def main() -> int:
                 except (TypeError, ValueError):
                     summary_words = summary_words
                 summary_words = max(5, min(summary_words, 120))
-            cap = chunk_conf.get("max_input_tokens")
             min_chunks = chunk_conf.get("min_chunks_when_perturbing")
             if isinstance(min_chunks, int) and min_chunks > 0:
                 min_chunks_when_perturbing = min_chunks
@@ -8290,25 +8296,34 @@ def main() -> int:
         summary_enabled
     )
     base_tokens = estimate_tokens_for_messages(base_messages)
-    max_input_tokens = max(400, cfg.max_prompt_tokens - base_tokens)
+    # The model's limits decide how much is rewritten in one go, up to a whole document.
+    input_tokens = estimate_tokens_for_text(input_md)
+    cfg = model_limits.resolve(cfg, input_tokens)
+    roster_cfgs = [model_limits.resolve(entry, input_tokens) for entry in roster_cfgs]
+    chunk_cfgs = roster_cfgs or [cfg]
+    tokens_per_second = 25.0
+    cap = None
     if isinstance(tunables, dict):
         chunk_conf = tunables.get("chunking", {})
         if isinstance(chunk_conf, dict):
             cap = chunk_conf.get("max_input_tokens")
-            if isinstance(cap, int) and cap > 0:
-                max_input_tokens = min(max_input_tokens, max(200, cap))
+            speed = chunk_conf.get("min_tokens_per_second")
+            if isinstance(speed, (int, float)) and speed > 0:
+                tokens_per_second = float(speed)
+    max_input_tokens = max(400, model_limits.source_budget(chunk_cfgs, base_tokens, tokens_per_second))
+    if isinstance(cap, int) and cap > 0:
+        # A cap is made smaller for authors whose sentences vary a lot.
+        factor = compute_variance_aware_factor(fingerprint, tunables)
+        max_input_tokens = min(max_input_tokens, max(200, int(cap * min(factor, 1.0))))
+        if factor < 1.0 and args.verbose:
+            vprint(f"Variance-aware chunking factor applied: {factor:.2f}")
+    if isinstance(tunables, dict):
         humanizer_var = tunables.get("humanizer_variance", {})
         if isinstance(humanizer_var, dict) and humanizer_var.get("enabled", False):
             perturbations_active = True
         controller_conf = tunables.get("humanization_controller", {})
         if isinstance(controller_conf, dict) and controller_conf.get("enabled", False):
             perturbations_active = True
-        factor = compute_variance_aware_factor(fingerprint, tunables)
-        if factor < 1.0:
-            max_input_tokens = max(200, int(max_input_tokens * factor))
-            if args.verbose:
-                vprint(f"Variance-aware chunking factor applied: {factor:.2f}")
-    input_tokens = estimate_tokens_for_text(input_md)
     initial_tokens = input_tokens + base_tokens
     if args.verbose:
         print_console_kv_table([
@@ -8323,7 +8338,9 @@ def main() -> int:
             ["Oversized fallback", "sentence/word"],
             ["List lines", "sentence units"],
         ], pairs_per_row=3)
-    force_min_chunks = perturbations_active and min_chunks_when_perturbing > 1
+    # Taking turns needs a chunk for every model.
+    min_chunk_count = max(min_chunks_when_perturbing if perturbations_active else 1, len(roster_cfgs))
+    force_min_chunks = min_chunk_count > 1
     summary_active = summary_enabled and (input_tokens > max_input_tokens or force_min_chunks)
     if input_tokens <= max_input_tokens and not force_min_chunks:
         vprint(f"Single chunk: rewriting ({input_tokens} input tokens)")
@@ -8437,7 +8454,7 @@ def main() -> int:
         if input_tokens > max_input_tokens:
             vprint(f"Chunking required: prompt={initial_tokens} tokens exceeds budget")
         elif force_min_chunks and args.verbose:
-            vprint(f"Perturbations enabled; enforcing minimum chunk count: {min_chunks_when_perturbing}")
+            vprint(f"Perturbations or a roster enabled; enforcing minimum chunk count: {min_chunk_count}")
         # Function: Build messages for chunk est.
         def build_messages_for_chunk_est(md_chunk: str, style_feedback=None, for_estimate: bool = False, fingerprint_override=None, controller_overlay=None):
             return build_messages_for_chunk(
@@ -8453,14 +8470,14 @@ def main() -> int:
         chunks = chunk_markdown(
             input_md,
             build_messages_for_chunk_est,
-            cfg.max_prompt_tokens,
+            min(entry.max_prompt_tokens for entry in chunk_cfgs),
             max_input_tokens_override=max_input_tokens,
             split_on=chunk_split_on
         )
         non_empty = [c for c in chunks if isinstance(c, str) and c.strip()]
         if len(non_empty) != len(chunks):
             vprint(f"Filtered out {len(chunks) - len(non_empty)} empty chunk(s).")
-        chunks = enforce_min_chunks(input_md, non_empty, min_chunks_when_perturbing) if force_min_chunks else non_empty
+        chunks = enforce_min_chunks(input_md, non_empty, min_chunk_count) if force_min_chunks else non_empty
         chunk_token_counts = [estimate_tokens_for_text(c) for c in chunks]
         if chunk_token_counts:
             print_console_table(["Chunks", "Parts", "Min Tokens", "Avg Tokens", "Max Tokens"], [[

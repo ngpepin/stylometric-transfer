@@ -19,12 +19,15 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
 
+import model_limits
+
 OPENAI_COMPATIBLE = "openai_compatible"
 CLAUDE_CODE = "claude_code"
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 # Why a request failed. Only TEMPORARY failures are worth repeating unchanged.
-TEMPORARY = "temporary"      # overload, rate limit, timeout, garbled output
+TEMPORARY = "temporary"      # overload, rate limit, garbled output
+TIMED_OUT = "timed_out"      # repeated once; after that a smaller piece is better
 UNAVAILABLE = "unavailable"  # not installed, not signed in, usage limit, unknown model
 TOO_LONG = "too_long"        # prompt or answer over its limit: use a smaller piece
 REFUSED = "refused"
@@ -53,7 +56,7 @@ class ClaudeCodeError(RuntimeError):
 
 # Function: Tell whether repeating the identical request could help.
 def is_retryable(exc: BaseException) -> bool:
-    return getattr(exc, "kind", TEMPORARY) == TEMPORARY
+    return getattr(exc, "kind", TEMPORARY) in (TEMPORARY, TIMED_OUT)
 
 
 # Function: Read the connection part of a config or roster entry.
@@ -217,10 +220,12 @@ def request(cfg: Any, messages: List[Dict[str, str]]) -> tuple[str, Dict[str, An
             cwd=os.path.abspath(os.sep),
         )
     except subprocess.TimeoutExpired:
-        raise ClaudeCodeError(f"Claude Code gave no answer within timeout_seconds={cfg.timeout_seconds}") from None
+        raise ClaudeCodeError(f"Claude Code gave no answer within timeout_seconds={cfg.timeout_seconds}", TIMED_OUT) from None
     except OSError as exc:
         raise ClaudeCodeError(f"Claude Code could not be started: {exc}", UNAVAILABLE) from None
     finally:
         if system_file:
             os.unlink(system_file)
-    return parse_result(done.stdout, done.stderr, done.returncode, cfg.max_tokens)
+    answer = parse_result(done.stdout, done.stderr, done.returncode, cfg.max_tokens)
+    model_limits.learn_from_claude_code(cfg, json.loads(done.stdout))
+    return answer

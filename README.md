@@ -318,16 +318,15 @@ If you have [Claude Code](https://code.claude.com/docs) installed and are signed
   "provider": "claude_code",
   "model": "claude-opus-5-6",
   "reasoning_effort": "medium",
-  "max_tokens": 32000,
-  "max_prompt_tokens": 80000,
-  "timeout_seconds": 800,
+  "max_tokens": "auto",
+  "timeout_seconds": 1800,
   "max_retries": 3
 }
 ```
 
 - `provider`: `claude_code`, or `openai_compatible` (the default when it is left out). Roster entries can set it too; an entry with its own `base_url` and no `provider` uses HTTP.
 - `reasoning_effort`: `low`, `medium`, `high`, `xhigh` or `max`; other values are rejected. Leave it out for the model's default. `"think": false` selects the lowest effort, because some Claude models always think.
-- `max_tokens` includes the model's thinking. An answer that reaches it is discarded and the text is split into smaller pieces.
+- `max_tokens` includes the model's thinking. `"auto"` takes the limits from the model; see [How much is rewritten in one go](#how-much-is-rewritten-in-one-go). An answer that reaches it is discarded and the text is split into smaller pieces.
 - `temperature` has no effect: Claude Code has no such setting. Reports record it as `null`.
 - `claude_command`: full path of the `claude` program. Only needed when it is neither on `PATH` nor in `~/.local/bin`.
 - `local_server`: how the Rust version loads a local model on demand; see the [Rust README](MCP-Rust/README.md#loading-a-local-model-on-demand). The Python version ignores it and needs a model server that is already running.
@@ -336,9 +335,31 @@ If you have [Claude Code](https://code.claude.com/docs) installed and are signed
 - When the plan's limit is reached, the run stops if nothing has been rewritten yet. Otherwise the remaining chunks keep their original text and are listed in the deviations report.
 - The sign-in is for your own use. Do not offer it to other people through the HTTP API or the HTTP MCP server.
 
+### How much is rewritten in one go
+
+A document goes to the model whole when it fits, and is cut into chunks only when it doesn't. The limits come from the model:
+
+| Setting | A number | `"auto"` |
+| --- | --- | --- |
+| `max_prompt_tokens` | Your own upper limit for the prompt | What the model's context leaves after the answer. This is also the default |
+| `max_tokens` | Your own upper limit for the answer, including any thinking | The longest answer the model can give, or half its context if only that is known |
+
+The tools ask the server for these limits once per run: llama.cpp, vLLM, OpenRouter, Ollama (for a model that is loaded) and the Anthropic API report them. Claude Code reports them with an answer, so a short question is sent first, but only for texts of more than about 9,000 words; for shorter ones, limits that every Claude model has are enough. OpenAI's own API does not report limits. There, `max_prompt_tokens` falls back to `max_tokens`, so set both numbers yourself.
+
+The largest chunk is the smallest of these:
+
+- half of `max_tokens`, because an answer with its thinking and report took about 1.6 times the tokens of its source;
+- the room that the fingerprint and instructions leave in the prompt;
+- what can be answered within `timeout_seconds`, at `chunking.min_tokens_per_second` (25 source tokens per second). **For long documents, raise `timeout_seconds`:** 1800 allows about 25,000 words in one go;
+- `chunking.max_input_tokens`, if you set it.
+
+If an answer to a large chunk cannot be used, the chunk is split and tried again.
+
+In a test with a 5,600-word text, one chunk used less than half the input tokens of three chunks and an eighth of those of eleven. The number of chunks had no clear effect on how well the meaning was kept: two runs with the same setting differed more than the settings did.
+
 ### Model roster
 
-`--roster` sends each chunk of a document to the next model in a list. Put your list in `config.llm.roster.private.json`; the tracked `config.llm.roster.json` shows the format. Your list replaces the template's list as a whole.
+`--roster` sends each chunk of a document to the next model in a list. Put your list in `config.llm.roster.private.json`; the tracked `config.llm.roster.json` shows the format. Your list replaces the template's list as a whole. With a roster, a document is cut into at least as many chunks as there are models, if it has enough paragraphs.
 
 ```json
 {
@@ -356,8 +377,8 @@ Entries may override `provider`, `model`, `base_url`, `api_key`, `temperature`, 
 - Lookup for `config.llm.json` and its private file: the current working directory if either is there, otherwise the directory containing the Python scripts. The roster files are found the same way.
 - `config.tunables.json` can override humanizer conflict thresholds (same search path as config.llm.json)
 - `fingerprint_api.py` uses the same config search behavior as the CLI tools and forwards settings to existing entry points (`fingerprint_style.py`, `apply_fingerprint.py`)
-- `max_prompt_tokens` controls chunking for large inputs (defaults to `max_tokens`; override per run with `--max-prompt-tokens`)
-- `max_retries`, `backoff_base_seconds`, and `backoff_max_seconds` control exponential backoff retries for transient LLM errors or timeouts
+- `max_prompt_tokens` and `max_tokens` limit [how much is rewritten in one go](#how-much-is-rewritten-in-one-go) (a number or `"auto"`; override the first per run with `--max-prompt-tokens`)
+- `max_retries`, `backoff_base_seconds`, and `backoff_max_seconds` control exponential backoff retries for transient LLM errors. A timeout is repeated only once; after that, a smaller chunk is tried
 - `base_url` should be the API root (no `/chat/completions`)
 - Any OpenAI-compatible endpoint can be used, or your [Claude plan](#using-your-claude-plan-instead-of-an-api-key)
 - Lower temperature is recommended for consistency
@@ -429,7 +450,7 @@ The tracked `config.tunables.json`:
         "range_pct": 0.15
       },
       "chunking": {
-        "min_chunks_when_perturbing": 2
+        "min_chunks_when_perturbing": 1
       },
       "llm": {
         "temperature_multiplier": 1.0
@@ -619,13 +640,14 @@ The tracked `config.tunables.json`:
     "quoted_ratio_force": 0.08
   },
   "chunking": {
-    "max_input_tokens": 10000,
+    "max_input_tokens": null,
+    "min_tokens_per_second": 25,
     "chunk_split_on": "sentence",
     "chunk_summary": {
       "enabled": true,
       "summary_words": 50
     },
-    "min_chunks_when_perturbing": 2,
+    "min_chunks_when_perturbing": 1,
     "recovery_split_max_depth": 2,
     "recovery_split_min_chars": 800,
     "variance_aware": {
@@ -802,8 +824,8 @@ Recommended workflow:
    - Why: each chunk receives slightly different distribution targets, so the output can express variability across the document without relying on arbitrary randomness.
 
 4. Give perturbations more "surface area" (optional).
-   - Lower `chunking.max_input_tokens` so a long document becomes more chunks (more overlay samples, more variance opportunities).
-   - If the input is short but you still want perturbations to have room, raise `chunking.min_chunks_when_perturbing` (for example, `2 -> 3`). Chunks are only split between paragraphs, so a one-paragraph input stays one chunk.
+   - Set `chunking.max_input_tokens` (for example to `5000`) so a long document becomes more chunks (more overlay samples, more variance opportunities).
+   - If the input is short but you still want perturbations to have room, raise `chunking.min_chunks_when_perturbing` (for example, `1 -> 3`). Chunks are only split between paragraphs, so a one-paragraph input stays one chunk.
    - Tradeoff: more chunks means more LLM calls and more opportunities for coherence drift; chunk summaries help, but you still pay latency.
 
 5. Last resort: increase model randomness.
@@ -865,7 +887,8 @@ If the run header shows `Mode fiction (detected); quotes mutable` but your docum
 
 **Chunking, Continuity, and Recovery (`chunking`)**
 *These settings define chunk size/splitting, continuity summaries, and fallback behavior on invalid outputs.*
-- `chunking.max_input_tokens` (integer): hard cap on input tokens per chunk (after prompt overhead). Lower values increase chunk count but reduce per‑request latency and timeouts.
+- `chunking.max_input_tokens` (integer or `null`): your own cap on input tokens per chunk (after prompt overhead). `null` (default) leaves the size to the [limits of the model](#how-much-is-rewritten-in-one-go). Lower values increase chunk count but reduce per‑request latency and timeouts.
+- `chunking.min_tokens_per_second` (number): the slowest speed to expect from the model, in tokens of source text per second. Together with `timeout_seconds`, it keeps chunks small enough to be answered in time. Lower it for a slow local model.
 - `chunking.chunk_split_on` (`word`, `sentence`, or `paragraph`): primary unit for chunking. `sentence` is default. If a paragraph exceeds the token budget, it falls back to sentence splitting for that chunk; if a single sentence is still too long, it falls back to word splitting just for that chunk. List items and headings are kept whole when they fit, and a table that fits in a chunk is not cut. Indentation, line breaks and blank lines at the cuts are kept, so nested lists and paragraphs come back as they were.
 - `chunking.chunk_summary.enabled` (boolean): when true, each chunk asks the LLM for a short rolling summary of the “gist so far” to carry into the next chunk. This helps maintain narrative/topic continuity across many chunks and is excluded from the final output.
 - Retry optimisation: the chunk summary is requested on attempt 1 only, then reused across style/voice retries to reduce prompt tokens. Exception: if the first summary is empty or meta/task-focused, one refresh request is allowed on a later attempt. The final chunk does not request a summary.
@@ -873,7 +896,7 @@ If the run header shows `Mode fiction (detected); quotes mutable` but your docum
 - `chunking.min_chunks_when_perturbing` (integer): aim for a minimum number of chunks when perturbations are enabled (humanizer variance or controller overlays), so variability has room to express. Extra chunks are cut only between paragraphs; an input with too few paragraphs gets fewer chunks.
 - `chunking.recovery_split_max_depth` (integer): when the LLM repeatedly returns invalid output for a chunk, this controls how many recursive recovery splits may be attempted.
 - `chunking.recovery_split_min_chars` (integer): minimum chunk size (in characters) before attempting recovery splitting; smaller chunks are preserved verbatim instead.
-- `chunking.variance_aware.enabled` (boolean): when true, chunk sizes are scaled based on baseline variability (higher variance -> smaller chunks).
+- `chunking.variance_aware.enabled` (boolean): when true, chunk sizes are scaled based on baseline variability (higher variance -> smaller chunks). Applies only when `max_input_tokens` is set.
 - `chunking.variance_aware.sentence_stdev_ref` (float): reference sentence-length stdev for scaling.
 - `chunking.variance_aware.paragraph_burst_ref` (float): reference paragraph burstiness for scaling.
 - `chunking.variance_aware.min_factor` (float): minimum multiplier applied to `max_input_tokens` when variance is high.

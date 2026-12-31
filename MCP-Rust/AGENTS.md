@@ -53,6 +53,7 @@ server needs is either compiled in via `include_str!` or supplied by the caller.
 | `src/style_profile.rs` | author profile: natural variation, common-word habits, calibrated threshold and probability |
 | `src/rewrite_checks.rs` | model-free checks after a rewrite: possible changes of meaning, banned words, removed habits; counterpart of `rewrite_checks.py`, sharing `testdata/rewrite_checks.json` |
 | `src/protect.rs` | placeholder masking, validation and restoration of protected content |
+| `src/limits.rs` | context and output limits, asked from the provider for `"auto"` settings; counterpart of `model_limits.py` |
 | `src/chunking.rs` | token-budgeted splitting that rejoins with the original separators |
 | `src/filters.rs` | author-voice filtering for measurement, citations, fiction detection |
 | `src/postprocess.rs` | humanizer rules, guarded spelling, emoji/quotes/dashes |
@@ -158,7 +159,8 @@ defined in `resources/config.style_metrics.json`; the root holds an identical co
   `[[KIND_N]]` tokens alone, including their case.
 - Only fingerprint measurements of author-voice text are comparable. Pass text
   through the same filter before measuring or scoring it.
-- Chunking is paragraph-based and token-budgeted (`chunking.max_input_tokens`).
+- A document that fits the limits of the model is one chunk; do not add minimum
+  counts to the defaults. Chunking is paragraph-based and token-budgeted.
   Oversized paragraphs are cut at lines, sentences or words. Join chunks with
   `chunking::append`, never with a fixed separator.
 - Never put a provider error into a result without `llm::redact`.

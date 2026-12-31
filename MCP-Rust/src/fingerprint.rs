@@ -402,6 +402,7 @@ fn synthesize_batches_budgeted(
     config: &LlmConfig,
     retry_budget: &mut RetryBudget,
 ) -> Result<Value, String> {
+    let config = &crate::limits::resolve(config, 0, &retry_budget.control);
     let budget = config.max_prompt_tokens as usize;
     let prompt = |excerpt: &str| {
         build_fingerprint_prompt(options, documents, measurements, excerpt, fiction)

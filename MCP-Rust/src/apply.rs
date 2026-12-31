@@ -417,7 +417,6 @@ pub fn apply_fingerprint(
         .unwrap_or("default");
     let profile = tunable(&["perplexity_profiles", level])
         .ok_or_else(|| format!("unknown perplexity preset: {level}"))?;
-       let max_tokens = profile["chunking"]["max_input_tokens"].as_u64().unwrap_or_else(|| tunable_u64(&["chunking", "max_input_tokens"], 5750)).min(config.max_prompt_tokens) as usize;
  let multiplier = profile["llm"]["temperature_multiplier"]
         .as_f64()
         .unwrap_or(1.0);
@@ -430,6 +429,9 @@ pub fn apply_fingerprint(
     )?;
     config.require_ready()?;
     roster.iter().try_for_each(LlmConfig::require_ready)?;
+    let roster: Vec<LlmConfig> = roster.iter().map(|provider| crate::limits::resolve(provider, estimate, &options.control)).collect();
+    // Taking turns needs a chunk for every model.
+    let min_chunks = if roster_enabled { min_chunks.max(roster.len()) } else { min_chunks };
        let controller = &tunables["humanization_controller"];
     let variance = &tunables["humanizer_variance"];
     let variance_seed = options.variance_seed.map(|seed| {
@@ -439,8 +441,6 @@ pub fn apply_fingerprint(
             seed
         }
     });
-    // Derive the chunk budget from corpus variability and the selected variation preset.
-    let factor = crate::variance::factor(fingerprint, &tunables["chunking"]["variance_aware"]);
     let provider_limit = roster.iter().map(|provider| provider.max_prompt_tokens).min().unwrap_or(config.max_prompt_tokens) as usize;
     // Reserve space for the fingerprint, instructions, measurements and dynamic context.
     let (planning_fp, planning_overlay) = crate::variance::overlay(fingerprint, controller, &profile["humanization_controller"], 1, variance_seed);
@@ -451,15 +451,28 @@ pub fn apply_fingerprint(
     let reserve = (provider_limit / 10).max(256);
     let available = provider_limit.saturating_sub(overhead).saturating_sub(reserve);
     eprintln!("[MCP apply] Prompt limit: {}; estimated overhead: {}; dynamic reserve: {}; available source budget: {}", provider_limit, overhead, reserve, available);
-    let budget = ((max_tokens as f64 * factor) as usize).max(1).min(available.max(1));
-    // A rewrite is about as long as its source, plus JSON escaping, so a chunk
-    // larger than the generation limit would always be cut off.
-    let output_limit = roster.iter().map(|provider| provider.max_tokens).min().unwrap_or(config.max_tokens) as usize;
-    let budget = budget.min((output_limit / 5 * 4).max(1));
+    // The model's limits decide how much is rewritten in one go, up to a whole document.
+    let speed = tunable_u64(&["chunking", "min_tokens_per_second"], 25);
+    let budget = roster.iter().fold(available, |budget, provider| {
+        // With its reasoning and the JSON around it, an answer took 1.6 times the
+        // estimated tokens of its source; a longer chunk would be cut off.
+        let output = (provider.max_tokens / 2) as usize;
+        // Prompt and answer share the context.
+        let shared = provider.context.map_or(usize::MAX, |context| (context as usize).saturating_sub(overhead + reserve) / 3);
+        // A model of this speed finishes the answer before the request times out.
+        let in_time = (provider.timeout_seconds.saturating_mul(speed) as usize).max(1000);
+        budget.min(output).min(shared).min(in_time)
+    });
+    // An operator's cap is made smaller for authors whose sentences vary a lot.
+    let cap = profile["chunking"]["max_input_tokens"].as_u64().or_else(|| tunable(&["chunking", "max_input_tokens"]).and_then(Value::as_u64)).filter(|cap| *cap > 0);
+    let budget = cap.map_or(budget, |cap| {
+        let factor = crate::variance::factor(fingerprint, &tunables["chunking"]["variance_aware"]);
+        budget.min((cap as f64 * factor) as usize)
+    }).max(1);
     let perturbing = controller["enabled"].as_bool() == Some(true)
         || variance["enabled"].as_bool() == Some(true);
-    let budget = if perturbing {
-        budget.min(estimate.div_ceil(min_chunks.max(1)).max(200))
+    let budget = if (perturbing || roster_enabled) && min_chunks > 1 {
+        budget.min(estimate.div_ceil(min_chunks).max(200))
     } else {
         budget
     };
@@ -473,7 +486,7 @@ pub fn apply_fingerprint(
     let budget = if available == 0 {
         // The conservative reserve may exceed remaining space. Start with a
         // practical cap and let exact assembled-prompt checks subdivide it.
-        max_tokens.min(provider_limit.saturating_sub(minimum_tokens)).max(1)
+        cap.map_or(usize::MAX, |cap| cap as usize).min(provider_limit.saturating_sub(minimum_tokens)).max(1)
     } else { budget };
     let chunks = chunking::split(&masked, budget);
     eprintln!("[MCP apply] Prepared {} chunks; input estimate: {} tokens; chunk budget: {}; perplexity: {}", chunks.len(), estimate, budget, level);
@@ -584,6 +597,7 @@ pub fn apply_fingerprint(
         let mut best_changes = usize::MAX;
         let mut best_deviations = Vec::new();
         let mut chunk_error: Option<String> = None;
+        let mut unusable = false;
         // A chunk this large can be split when it exceeds a size limit.
         let splittable = depth < max_depth && chunk.len() >= min_chars;
         // Serialize invariant chunk data once, not once per style retry.
@@ -694,6 +708,7 @@ pub fn apply_fingerprint(
                     let permanent = llm::is_permanent_error(&message)
                         && (splittable || !message.starts_with(llm::OUTPUT_TRUNCATED));
                     eprintln!("[MCP apply] Chunk {}/{}: attempt failed ({}): {}", index + 1, total_chunks, if permanent { "permanent error" } else { "retryable error" }, message);
+                    unusable = rejected;
                     if rejected {
                         let mut note = format!("\n\nPREVIOUS_ATTEMPT_REJECTED: {message}. Return one valid JSON object with a string final_markdown field.");
                         let tokens = masks.tokens_in(chunk);
@@ -796,9 +811,10 @@ pub fn apply_fingerprint(
                 break;
             }
         }
-        // A prompt or an answer that exceeds its limit fits once the chunk is smaller.
-        let too_large = chunk_error.as_deref().is_some_and(|error| {
-            error.starts_with(llm::PROMPT_TOO_LARGE) || error.starts_with(llm::OUTPUT_TRUNCATED)
+        // What exceeds a limit fits once the chunk is smaller. Unusable answers are also
+        // less likely then, and one no longer leaves a whole document as it was.
+        let too_large = unusable || chunk_error.as_deref().is_some_and(|error| {
+            [llm::PROMPT_TOO_LARGE, llm::OUTPUT_TRUNCATED, llm::TIMED_OUT].iter().any(|kind| error.starts_with(kind))
         });
         if best_score < 0.0 && splittable && too_large {
             let target = (text::estimate_tokens(chunk) / 2).max(1);
@@ -811,7 +827,7 @@ pub fn apply_fingerprint(
                 {
                     eprintln!("[MCP apply] Recovery split rejected: source content changed");
                 } else {
-                    eprintln!("[MCP apply] Chunk {}: size limit reached; splitting into {} smaller chunks (depth {})", index + 1, parts.len(), depth + 1);
+                    eprintln!("[MCP apply] Chunk {}: no usable rewrite; splitting into {} smaller chunks (depth {})", index + 1, parts.len(), depth + 1);
                     total_chunks += parts.len() - 1;
                     model_trace.pop();
                     parts[0].separator.insert_str(0, &owned_chunk.separator);
@@ -1135,6 +1151,7 @@ mod tests {
         let options = ApplyOptions {
             max_retries: Some(0),
             fiction: Some(false),
+            tunables: Some(json!({"chunking": {"max_input_tokens": 900, "recovery_split_max_depth": 0}})),
             ..Default::default()
         };
         let markdown = format!("{}\n\n{}", "alpha ".repeat(400), "beta ".repeat(400));
@@ -1330,6 +1347,42 @@ mod pipeline_tests {
         assert_eq!(result["final_markdown"], source);
         assert!(!rules(&result).contains(&"apply.chunk"), "{:?}", rules(&result));
         assert_eq!(result["chunks"], result["chunk_models"].as_array().unwrap().len());
+    }
+
+    #[test]
+    fn the_models_limits_decide_how_much_is_rewritten_in_one_go() {
+        let source = (0..400).map(|i| format!("Sentence number {i} describes one more observation.")).collect::<Vec<_>>().join("\n\n");
+        let chunks = |change: &dyn Fn(&mut LlmConfig, &mut ApplyOptions)| {
+            let (config, _) = provider(|_, prompt| rewritten(source_of(prompt)));
+            let mut config = LlmConfig { max_prompt_tokens: 200_000, max_tokens: 64_000, timeout_seconds: 600, ..config };
+            // The shipped settings, with random variation and its targets switched on.
+            let mut options = ApplyOptions { tunables: None, ..options(0) };
+            change(&mut config, &mut options);
+            let result = apply_fingerprint(&json!({}), &source, &config, &options).unwrap();
+            assert!(result["final_markdown"].as_str().unwrap().ends_with("Sentence number 399 describes one more observation."));
+            result["chunks"].as_u64().unwrap()
+        };
+        assert_eq!(chunks(&|_, _| {}), 1);
+        assert!(chunks(&|config, _| config.max_tokens = 6_000) > 1, "the answer must fit");
+        assert!(chunks(&|config, _| config.max_prompt_tokens = 8_000) > 1, "the prompt must fit");
+        assert!(chunks(&|config, _| config.context = Some(20_000)) > 1, "both must fit together");
+        assert!(chunks(&|config, _| config.timeout_seconds = 60) > 1, "the answer must arrive in time");
+        assert!(chunks(&|_, options| options.tunables = Some(json!({"chunking": {"max_input_tokens": 2000}}))) > 1, "a cap still counts");
+        assert_eq!(chunks(&|_, options| options.tunables = Some(json!({"chunking": {"max_input_tokens": 0}}))), 1);
+        assert!(chunks(&|_, options| options.perplexity = Some("medium".into())) >= 4, "presets ask for more chunks");
+    }
+
+    #[test]
+    fn one_unusable_answer_does_not_leave_a_whole_document_unchanged() {
+        // The model drops the citations of long texts, so none of those rewrites can be used.
+        let (config, _) = provider(|_, prompt| {
+            let source = source_of(prompt);
+            rewritten(&if source.len() > 1500 { source.replace("[[", "") } else { source.replace("describes", "reports") })
+        });
+        let source = (0..60).map(|i| format!("Sentence number {i} describes one more observation [{i}].")).collect::<Vec<_>>().join(" ");
+        let result = apply_fingerprint(&json!({}), &source, &config, &options(0)).unwrap();
+        assert_eq!(result["final_markdown"], source.replace("describes", "reports"));
+        assert!(result["chunks"].as_u64().unwrap() > 1);
     }
 
     #[test]

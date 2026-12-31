@@ -15,6 +15,7 @@ mod headings;
 #[cfg(test)]
 mod integration_tests;
 mod json_repair;
+mod limits;
 mod llm;
 mod local_model;
 mod mcp;
@@ -428,8 +429,10 @@ fn run(args: &[String]) -> Result<(), String> {
     while index < args.len() {
         if args[index] == "--max-prompt-tokens" {
             config.max_prompt_tokens = next_value(args, &mut index)?.parse::<u64>().map_err(|_| "invalid prompt token budget")?;
+            config.auto_prompt = false;
             for provider in &mut config.providers {
                 provider.max_prompt_tokens = config.max_prompt_tokens;
+                provider.auto_prompt = false;
             }
         }
         index += 1;

@@ -31,6 +31,7 @@ flowchart TD
 | `style_profile.py` | The author profile: natural variation, common-word habits, and calibration of the style score |
 | `rewrite_checks.py` | Model-free checks after a rewrite: possible changes of meaning, banned words, removed habits |
 | `claude_code_llm.py` | Requests through the user's Claude Code sign-in (`claude -p`) |
+| `model_limits.py` | How much a model can read and write at once, asked from its server |
 | `common.py` | Shared configuration, storage, path handling, similarity and probability helpers |
 | `utils.py` | Shared text-processing utilities |
 | `fingerprint_api.py` | Local HTTP interface and GUID-addressed fingerprint workflows |
@@ -50,7 +51,7 @@ The LLM synthesizes an explicit style model using the measurements and excerpts.
 
 ## 4. Style application
 
-The apply pipeline loads the fingerprint, measures the input and masks protected regions. It divides large inputs into manageable chunks and constructs rewrite prompts containing style constraints and relevant context. Humanizer guidance is reconciled with the fingerprint; where the two conflict, the author's measured habits win.
+The apply pipeline loads the fingerprint, measures the input and masks protected regions. A document that fits the limits of the model is rewritten in one go; a longer one is divided into chunks. The limits are read from the provider where it reports them. The pipeline constructs rewrite prompts containing style constraints and relevant context. Humanizer guidance is reconciled with the fingerprint; where the two conflict, the author's measured habits win.
 
 The model returns rewritten Markdown and structured deviations. Local compliance scoring judges each value by how unusual it is for this author, and supports optional feedback-driven retries below a threshold measured for the author. Fingerprints without an author profile keep the original scoring. Deterministic postprocessing applies configured punctuation, spelling and heading rules, and protected content is restored before output. Rolling summaries, perplexity profiles and optional model rosters support longer and configurable workflows.
 

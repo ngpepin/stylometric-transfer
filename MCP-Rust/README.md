@@ -335,9 +335,8 @@ command, using the account that is signed in to Claude Code on this machine. No
   "provider": "claude_code",
   "model": "claude-opus-5-6",
   "reasoning_effort": "medium",
-  "max_tokens": 32000,
-  "max_prompt_tokens": 80000,
-  "timeout_seconds": 800,
+  "max_tokens": "auto",
+  "timeout_seconds": 1800,
   "max_retries": 3
 }
 ```
@@ -469,9 +468,9 @@ Offline end-to-end tests verify switching models between requests against a mock
 
 ### Large-document prompt budgeting
 
-The apply pipeline deducts estimated fingerprint, instructions, measurements and variation-profile overhead from the smallest selected provider prompt limit, with additional headroom for dynamic context. The assembled prompt is checked before inference. Chunks are also kept below four fifths of the smallest `max_tokens`, because a rewrite is about as long as its source. Chunks that are too large, or whose answer was cut off at `max_tokens`, are subdivided using `chunking.recovery_split_max_depth` and `chunking.recovery_split_min_chars`; unsuccessful chunks retain their source and record a deviation. Chunks are rejoined with the separators they were cut at, so splitting a long paragraph or list adds no paragraph breaks. If the fingerprint and instructions alone exceed the limit, the run reports a configuration error. Token counts are estimates, not provider tokenizer measurements.
+The apply pipeline deducts estimated fingerprint, instructions, measurements and variation-profile overhead from the smallest selected provider prompt limit, with additional headroom for dynamic context. The assembled prompt is checked before inference. A document that fits is rewritten in one go. Otherwise, chunks are kept below half of the smallest `max_tokens`, below what the context leaves for prompt and answer together, and below what can be answered within `timeout_seconds` at `chunking.min_tokens_per_second`. Chunks that are too large, whose answer was cut off or came too late, or whose answers could not be used are subdivided using `chunking.recovery_split_max_depth` and `chunking.recovery_split_min_chars`; unsuccessful chunks retain their source and record a deviation. Chunks are rejoined with the separators they were cut at, so splitting a long paragraph or list adds no paragraph breaks. If the fingerprint and instructions alone exceed the limit, the run reports a configuration error. Token counts are estimates, not provider tokenizer measurements.
 
-`max_prompt_tokens` limits input; `max_tokens` limits generated output and also supplies the default prompt limit when the latter is absent. For Qwen3.5-9B, the advertised native context is 262,144 tokens, but the inference server may allocate considerably less. Check the loaded model with `ollama ps` and its metadata with `ollama show qwen3.5:9b-q4_K_M`. For an allocated 65,536-token context, a possible starting configuration is `max_prompt_tokens: 48000` and `max_tokens: 12000`, subject to actual memory availability, tokenizer overhead and generation requirements. Do not increase limits blindly.
+`max_prompt_tokens` limits input; `max_tokens` limits generated output. Either can be `"auto"`, and a missing `max_prompt_tokens` counts as `"auto"`: the server then [asks the provider for the limits of its model](../README.md#how-much-is-rewritten-in-one-go) before the first run, after loading a model that is started on demand. A number is your own upper limit, lowered if the model can do less. If the provider reports nothing, `max_prompt_tokens` falls back to `max_tokens`. A local server may allocate much less context than the model was trained for (Qwen3.5-9B: 262,144 tokens); only the allocated context is used.
 
 The Python MCP client caches successful guideline parses separately in `humanizer_rules.mcp.cache.json`, invalidating on guideline content, prompt resources or provider identity changes. Delete that file to force a fresh parse. Regex fallbacks are cached for one hour, retaining their source label, before retrying LLM parsing. The guideline request is limited to 4096 generated tokens, 120 seconds and no transport retries. On local Ollama endpoints using port 11434, it requests structured JSON and disables thinking. The optional think setting is mapped to reasoning_effort for these endpoints.
 

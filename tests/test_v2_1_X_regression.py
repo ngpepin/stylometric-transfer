@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,7 @@ import apply_fingerprint as af
 import common
 import claude_code_llm
 import fingerprint_style as fs
+import model_limits
 import rewrite_checks as rc
 import style_profile as sp
 
@@ -365,7 +367,8 @@ class TestClaudeCodeProvider(unittest.TestCase):
         (self.root / "fp.json").write_text("{}")
         (self.root / "in.md").write_text("First paragraph here.\n\nSecond paragraph here.\n")
         tunables = json.loads((ROOT / "config.tunables.json").read_text())
-        tunables["chunking"].update(max_input_tokens=6, recovery_split_min_chars=10000)
+        tunables["chunking"].update(recovery_split_min_chars=10000)
+        tunables["perplexity_profiles"]["default"]["chunking"]["min_chunks_when_perturbing"] = 2
         (self.root / "tunables.json").write_text(json.dumps(tunables))
         return subprocess.run(
             [sys.executable, str(ROOT / "apply_fingerprint.py"), "-c", "config.json", "-f", "fp.json", "-i", "in.md",
@@ -390,6 +393,150 @@ class TestClaudeCodeProvider(unittest.TestCase):
         report = (self.root / "out.md.deviations.json").read_text()
         self.assertIn("chunk_rewrite_failed_preserved", report)
         self.assertIn("hit your session limit", report)
+
+
+    def test_a_timeout_is_repeated_only_once(self):
+        self.answer({"sleep": 30, "result": {}})
+        for module in (af, fs):
+            (self.root / "calls.jsonl").unlink(missing_ok=True)
+            with self.subTest(module.__name__), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "after 2 attempts"):
+                    module.chat_completions(self.config(module, timeout_seconds=1, max_retries=5), self.MESSAGES)
+                self.assertEqual(len(self.calls()), 2)
+
+    def test_limits_come_with_an_answer(self):
+        self.answer({"result": {"modelUsage": {
+            "claude-small": {"outputTokens": 5, "contextWindow": 200000, "maxOutputTokens": 8000},
+            "claude-test": {"outputTokens": 90, "contextWindow": 1000000, "maxOutputTokens": 128000}}}})
+        cfg = self.config(max_tokens="auto")
+        with patch.dict(model_limits._known, clear=True):
+            # A text that fits the least limits is not worth a question.
+            least = model_limits.resolve(cfg, 5000)
+            self.assertEqual((least.max_prompt_tokens, least.max_tokens, len(self.calls())), (168000, 32000, 0))
+            for _ in range(2):
+                exact = model_limits.resolve(cfg, 50000)
+                self.assertEqual((exact.max_prompt_tokens, exact.max_tokens, len(self.calls())), (872000, 128000, 1))
+
+
+class TestModelLimits(unittest.TestCase):
+    """How much is rewritten in one go; MCP-Rust/src/limits.rs has the same cases."""
+
+    def setUp(self):
+        known = patch.dict(model_limits._known, clear=True)
+        known.start()
+        self.addCleanup(known.stop)
+
+    @staticmethod
+    def config(**changes):
+        settings = {"max_tokens": 9000, "max_prompt_tokens": 9000, "auto_prompt": True, "base_url": "http://localhost/v1", **changes}
+        return af.LLMConfig(api_key="test-key", model="m", temperature=0.2, timeout_seconds=600, extra_headers={},
+                            max_retries=0, backoff_base_seconds=0, backoff_max_seconds=0, **settings)
+
+    def test_reads_the_limits_that_servers_add_to_the_model_list(self):
+        for entry, expected in [
+            ({"meta": {"n_ctx": 32768, "n_ctx_train": 262144}}, (32768, None)),
+            ({"max_model_len": 40960}, (40960, None)),
+            ({"context_length": 200000, "top_provider": {"context_length": 131072, "max_completion_tokens": 8192}}, (131072, 8192)),
+            ({"context_length": 65536, "top_provider": {"context_length": None, "max_completion_tokens": None}}, (65536, None)),
+            ({"max_input_tokens": 1000000, "max_tokens": 128000}, (1000000, 128000)),
+            ({"meta": {"n_ctx_train": 262144}}, None),  # not the running context
+            ({"meta": None}, None),
+        ]:
+            with self.subTest(entry=entry):
+                listing = {"data": [{"id": "m", **entry}, {"id": "other", "max_model_len": 1}]}
+                self.assertEqual(model_limits._from_model_list(listing, "m"), expected)
+        self.assertEqual(model_limits._from_model_list({"data": [{"id": "file.gguf", "max_model_len": 9}]}, "any"), (9, None))
+        for unusable in ({"data": [{"id": "a"}, {"id": "b"}]}, {"error": "no"}, [], None):
+            self.assertIsNone(model_limits._from_model_list(unusable, "any"))
+
+    def test_only_automatic_settings_grow(self):
+        for auto_prompt, auto_output, limits, expected in [
+            (True, True, (1_000_000, 128_000), (872_000, 128_000)),
+            (True, False, (1_000_000, 128_000), (980_000, 20_000)),
+            (False, True, (1_000_000, 128_000), (80_000, 128_000)),
+            (False, True, (32_768, None), (32_768, 16_384)),
+            (True, False, (32_768, None), (16_384, 20_000)),
+            (True, True, (None, None), (20_000, 20_000)),
+        ]:
+            with self.subTest(auto_prompt=auto_prompt, auto_output=auto_output, limits=limits):
+                cfg = self.config(max_prompt_tokens=80_000, max_tokens=20_000, auto_prompt=auto_prompt, auto_output=auto_output)
+                model_limits.apply_limits(cfg, model_limits.Limits(*limits))
+                self.assertEqual((cfg.max_prompt_tokens, cfg.max_tokens), expected)
+
+    def test_asks_a_server_once_for_the_limits_of_its_model(self):
+        plain = {"data": [{"id": "m"}]}
+        for pages, context, asked in [
+            ({"/v1/models": {"data": [{"id": "m", "max_model_len": 40000}]}}, 40000, 1),
+            ({"/v1/models": plain, "/props": {"default_generation_settings": {"n_ctx": 50000}}}, 50000, 2),
+            ({"/v1/models": plain, "/api/ps": {"models": [{"name": "other", "context_length": 1}, {"name": "m:latest", "context_length": 60000}]}}, 60000, 3),
+            # Such a server is asked again next time, because it may still load the model.
+            ({"/v1/models": plain}, None, 6),
+        ]:
+            log = []
+
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    log.append((self.path, self.headers["Authorization"]))
+                    body = json.dumps(pages.get(self.path)).encode()
+                    self.send_response(200 if self.path in pages else 404)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *_args):
+                    pass
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                cfg = self.config(base_url=f"http://127.0.0.1:{server.server_port}/v1")
+                for _ in range(2):
+                    resolved = model_limits.resolve(cfg, 100)
+                    self.assertEqual((resolved.context, resolved.max_tokens), (context, 9000))
+                    self.assertEqual(resolved.max_prompt_tokens, context - 9000 if context else 9000)
+                self.assertEqual(len(log), asked, log)
+                self.assertEqual({key for _, key in log}, {"Bearer test-key"})
+                self.assertIsNone(cfg.context)
+                # Numbers in the settings need no question.
+                numbers = self.config(auto_prompt=False)
+                self.assertIs(model_limits.resolve(numbers, 100), numbers)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_settings_accept_a_number_or_auto(self):
+        def read(data, base=None):
+            found = model_limits.limit_settings(data, base)
+            return found["max_prompt_tokens"], found["auto_prompt"], found["max_tokens"], found["auto_output"]
+
+        self.assertEqual(read({"max_tokens": 700}), (700, True, 700, False))
+        self.assertEqual(read({"max_tokens": 700, "max_prompt_tokens": 900}), (900, False, 700, False))
+        self.assertEqual(read({"max_tokens": " Auto ", "max_prompt_tokens": "auto"}), (6000, True, 6000, True))
+        base = self.config(max_tokens=500, max_prompt_tokens=800, auto_prompt=False, auto_output=False)
+        self.assertEqual(read({}, base), (800, False, 500, False))
+        self.assertEqual(read({"max_tokens": "auto"}, base), (800, False, 500, True))
+        self.assertEqual(read({"max_prompt_tokens": "auto"}, base), (500, True, 500, False))
+        with self.assertRaisesRegex(ValueError, 'max_tokens must be a number or "auto"'):
+            read({"max_tokens": "large"})
+
+    def test_the_tightest_limit_decides_how_much_is_rewritten_in_one_go(self):
+        cfg = self.config(max_prompt_tokens=200_000, max_tokens=128_000)
+        budget = lambda speed=1000, **changes: model_limits.source_budget([self.with_values(cfg, **changes)], 10_000, speed)
+        self.assertEqual(budget(), 64_000)
+        self.assertEqual(budget(max_tokens=6000), 3000)
+        self.assertEqual(budget(max_prompt_tokens=40_000), 30_000)
+        self.assertEqual(budget(context=40_000), 10_000)
+        self.assertEqual(budget(speed=25), 15_000)
+        self.assertEqual(budget(speed=25, timeout_seconds=1), 1000)
+        self.assertEqual(model_limits.source_budget([cfg, self.with_values(cfg, max_tokens=6000)], 10_000, 1000), 3000)
+        self.assertEqual(model_limits.answer_limit(self.with_values(cfg, context=150_000), 100_000), 40_000)
+
+    @staticmethod
+    def with_values(cfg, **changes):
+        cfg = copy.copy(cfg)
+        for name, value in changes.items():
+            setattr(cfg, name, value)
+        return cfg
 
 
 class TestProtectedRegions(unittest.TestCase):
@@ -1153,6 +1300,20 @@ class TestChecksInARun(unittest.TestCase):
         self.assertTrue(all(not goal["min"] <= goal["now"] <= goal["max"] for goal in goals.values()))
         _, _, requests, _ = self.run_apply(draft, [draft], fingerprint, ("--no-style-retry",), {"count_goals": {"enabled": False}})
         self.assertNotIn("count_goals", requests[0])
+
+    def test_a_document_that_fits_is_rewritten_in_one_go(self):
+        source = "\n\n".join(f"Sentence number {i} describes one more observation." for i in range(150))
+        answers = lambda request: {"final_markdown": request["input_markdown"], "deviations": []}
+        limits = model_limits.Limits(200_000, 64_000)
+        for tunables, options, expected in [
+            ({}, (), 1),
+            ({"chunking": {"max_input_tokens": 600}}, (), 2),
+            ({}, ("--perplexity", "medium"), 4),
+        ]:
+            with self.subTest(tunables=tunables, options=options), patch.object(model_limits, "discover", lambda *_: limits):
+                rewritten, _, requests, _ = self.run_apply(source, answers, options=("--no-style-retry", *options), tunables=tunables)
+                self.assertEqual(rewritten.strip(), source)
+                (self.assertEqual if expected != 2 else self.assertGreaterEqual)(len(requests), expected)
 
     def test_passages_that_clearly_fit_are_left_alone(self):
         corpus = [path.read_text(encoding="utf-8") for path in sorted((self.STARTER / "corpus").glob("*.md"))]
